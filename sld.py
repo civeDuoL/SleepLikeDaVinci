@@ -1,0 +1,433 @@
+"""Sleep Like DaVinci 0.5 – Windows Codex Stop hook and local settings."""
+import hashlib
+import hmac
+import ipaddress
+import json
+import ntpath
+import os
+import re
+import socket
+import sqlite3
+import sys
+import tempfile
+import time
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
+
+
+HOME = Path.home() / ".sld"
+CODEX = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+SETTINGS = HOME / "settings.json"
+HOOKS = CODEX / "hooks.json"
+FROZEN = getattr(sys, "frozen", False)
+ORIGIN = Path(sys.executable) if FROZEN else Path(__file__)
+SCRIPT = HOME / ("sld-hook.exe" if FROZEN else "sld.py")
+LEVELS = {2: "静默", 3: "普通", 4: "高", 5: "紧急"}
+PORT = 47861
+LAN = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
+WEEK = 7 * 86400
+
+
+def atomic_write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        temp = Path(f.name)
+        f.write(data)
+    try:
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def save(path, data):
+    atomic_write(path, (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode())
+
+
+def settings():
+    if not SETTINGS.exists():
+        return {"projects": {}}
+    cfg = json.loads(SETTINGS.read_text(encoding="utf-8"))
+    if not isinstance(cfg.get("projects"), dict):
+        raise ValueError("请检查 " + str(SETTINGS))
+    return cfg
+
+
+def membership_settings():
+    """Read just the desktop's project links. The JSON file can predate SQLite migration."""
+    keys = ("thread-project-assignments", "thread-project-membership-host-ids",
+            "app-server-project-id-by-legacy-project-id-by-host", "projectless-thread-ids")
+    db = CODEX / ".codex-global-state.sqlite"
+    if db.is_file():
+        try:
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1)) as con:
+                rows = con.execute("SELECT key, value FROM settings WHERE scope='global' "
+                                   "AND key IN (?,?,?,?)", keys)
+                return {key: json.loads(value) for key, value in rows}
+        except (sqlite3.Error, ValueError, TypeError):
+            # A stale JSON snapshot could move a thread back to an old project.
+            return {}
+    state = CODEX / ".codex-global-state.json"
+    if state.is_file():
+        try:
+            data = json.loads(state.read_text(encoding="utf-8"))
+            return {k: data[k] for k in keys if k in data}
+        except (OSError, ValueError, TypeError):
+            pass
+    return {}
+
+
+def thread_owners():
+    """Missing entry permits a path fallback. None means explicitly outside local projects."""
+    data = membership_settings()
+    assignments = data.get("thread-project-assignments") or {}
+    hosts = data.get("thread-project-membership-host-ids") or {}
+    mappings = data.get("app-server-project-id-by-legacy-project-id-by-host") or {}
+    if not all(isinstance(v, dict) for v in (assignments, hosts, mappings)):
+        return {}
+    aliases = next((ids for host, ids in mappings.items()
+                    if host.startswith("local:") and normalize(host[6:]) == normalize(str(CODEX))
+                    and isinstance(ids, dict)), {})
+    owners = {}
+    for thread, link in assignments.items():
+        if not isinstance(link, dict):
+            continue
+        if hosts.get(thread, "local") != "local" or link.get("projectKind", "local") != "local":
+            owners[thread] = None
+            continue
+        project = link.get("projectId")
+        if isinstance(project, str) and project:
+            owners[thread] = aliases.get(project, project)
+    for thread in data.get("projectless-thread-ids") or []:
+        owners[thread] = None
+    return owners
+
+
+def activity(con, projects, now, owners=None):
+    if owners is None:
+        owners = thread_owners()
+    fields = {row[1] for row in con.execute("PRAGMA table_info(threads)")}
+    if "id" not in fields:
+        return
+    dates = [field for field in ("recency_at_ms", "recency_at", "updated_at_ms", "updated_at")
+             if field in fields]
+    if not dates:
+        return
+    clock = "coalesce(" + ",".join(d if d.endswith("_ms") else d+"*1000" for d in dates) + ",0)"
+    project_id = "project_id" if "project_id" in fields else "NULL"
+    cwd_field = "cwd" if "cwd" in fields else "NULL"
+    archived_field = "archived" if "archived" in fields else "0"
+    exclude = " AND coalesce(lower(source),'') NOT LIKE '%subagent%'" if "source" in fields else ""
+    rows = con.execute(f"SELECT id,{project_id},{cwd_field},{clock},{archived_field} FROM threads "
+                       f"WHERE {clock} BETWEEN ? AND ?{exclude}", ((now-WEEK)*1000, now*1000))
+    for project in projects.values():
+        project.update(count=0, recent=0, assigned=0, archived=0)
+    for thread, direct, cwd, stamp, archived in rows:
+        if direct and (thread not in owners or (owners[thread] and owners[thread] not in projects)):
+            owners[thread] = direct
+        if thread in owners:
+            key = owners[thread]
+            if key not in projects:
+                continue
+            projects[key]["assigned"] += 1
+        else:
+            keys = matching(projects, cwd or "")
+            if len(keys) != 1:
+                continue
+            key = keys.pop()
+        item = projects[key]
+        item["count"] += 1
+        item["archived"] += int(bool(archived))
+        item["recent"] = max(item["recent"], stamp)
+
+
+def discover(owners=None):
+    """Prefer the desktop app's ordered project list. Never open its DB for writing."""
+    databases = sorted(CODEX.glob("state_*.sqlite"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for db in databases:
+        try:
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1)) as con:
+                rows = con.execute("""
+                    SELECT p.id, p.name, r.path FROM projects p
+                    LEFT JOIN project_roots r ON p.id = r.project_id
+                    ORDER BY p.position, r.position
+                """).fetchall()
+                projects = {}
+                for key, name, root in rows:
+                    item = projects.setdefault(key, {"name": name, "roots": []})
+                    if root:
+                        item["roots"].append(root)
+                activity(con, projects, time.time(), owners)
+            return projects, "Codex"
+        except sqlite3.Error:
+            continue
+    state = CODEX / ".codex-global-state.json"
+    if state.exists():
+        legacy = json.loads(state.read_text(encoding="utf-8")).get("local-projects", {})
+        if legacy:
+            return {k: {"name": v["name"], "roots": v["rootPaths"]}
+                    for k, v in legacy.items()}, "旧版清单，可能不完整"
+    return {}, "未读取到 Codex 项目"
+
+
+def sync(cfg, persist=True, owners=None):
+    projects, source = discover(owners)
+    old = cfg["projects"]
+    for key, project in projects.items():
+        prev = old.get(key, {})
+        project.update(enabled=prev.get("enabled", False), level=prev.get("level", 0))
+    # Preserve the saved rules if the app database is temporarily unavailable.
+    if source == "Codex" or not old:
+        projects.update({k: v for k, v in old.items() if k.startswith("manual:")})
+        cfg["projects"] = projects
+    else:
+        source = "使用上次保存的清单，请稍后刷新"
+    if persist and cfg["projects"] != old:
+        save(SETTINGS, cfg)
+    return source
+
+
+def normalize(path):
+    return ntpath.normcase(ntpath.normpath(path.removeprefix("\\\\?\\")))
+
+
+def visible(projects):
+    return dict(sorted(((k,p) for k,p in projects.items()
+                        if k.startswith("manual:") or p.get("count", 1) > 0),
+                       key=lambda item: -item[1].get("recent", 0)))
+
+
+def effective(project):
+    n = project.get("count", 0)
+    return project["level"] or (5 if n >= 8 else 4 if n >= 3 else 3)
+
+
+def matching(projects, cwd):
+    cwd = normalize(cwd)
+    matches = []
+    for key, project in projects.items():
+        for root in project["roots"]:
+            root = normalize(root)
+            if cwd == root or cwd.startswith(root.rstrip("\\") + "\\"):
+                matches.append((len(root), key))
+    if not matches:
+        return set()
+    longest = max(n for n, _ in matches)
+    return {key for n, key in matches if n == longest}
+
+
+def route(cfg, cwd, *, thread=None, owners=None):
+    projects = cfg["projects"]
+    if owners is not None and thread in owners:
+        project = projects.get(owners[thread])
+        if project is not None:
+            # A just-finished turn can arrive before the recency index catches up.
+            return (effective(project) if project["enabled"] else 0), project["name"]
+        # Explicitly projectless or deleted projects cannot inherit another Codex rule.
+        projects = {k: v for k, v in projects.items() if k.startswith("manual:")}
+    keys = matching(projects, cwd)
+    if len(keys) != 1:
+        return 0, ""
+    project = projects[keys.pop()]
+    level = effective(project) if project["enabled"] and project.get("count", 1) else 0
+    return level, project["name"]
+
+
+def priority(cfg, cwd, **kwargs):
+    return route(cfg, cwd, **kwargs)[0]
+
+
+def local_ip(host):
+    try:
+        address = ipaddress.IPv4Address(host.strip())
+        if not any(address in net for net in LAN):
+            raise ValueError()
+    except ValueError:
+        raise ValueError("请输入手机显示的局域网 IPv4 地址") from None
+    return str(address)
+
+
+def pairing(host, code):
+    address = local_ip(host)
+    code = re.sub(r"[\s-]", "", code).lower()
+    if not re.fullmatch("[0-9a-f]{32}", code):
+        raise ValueError("请输入手机上的 32 位配对码，可保留空格")
+    return {"host": str(address), "code": code}
+
+
+def phone():
+    path = HOME / "phone.json"
+    return pairing(**json.loads(path.read_text(encoding="utf-8"))) if path.exists() else None
+
+
+def read_exact(conn, count):
+    data = bytearray()
+    while len(data) < count:
+        chunk = conn.recv(count - len(data))
+        if not chunk:
+            raise ConnectionError("连接中断，请检查配对码")
+        data.extend(chunk)
+    return bytes(data)
+
+
+def connect_phone(device, retry=False):
+    address = (device["host"], PORT)
+    try:
+        return socket.create_connection(address, timeout=4)
+    except OSError:
+        if not retry:
+            raise
+        # No command has been sent yet. Only retry opening the connection.
+        time.sleep(0.6)
+        return socket.create_connection(address, timeout=4)
+
+
+def publish(device, level, kind=1, apk=None, *, project=""):
+    # kind 0 = connection check, 1 = test, 2 = Codex Stop, 3 = APK transfer
+    if not device:
+        raise ValueError("请先配对 Android 手机")
+    if level not in LEVELS or kind not in (0, 1, 2, 3):
+        raise ValueError("通知参数无效")
+    key = bytes.fromhex(device["code"])
+    with connect_phone(device, retry=kind in (2, 3)) as conn:
+        challenge = read_exact(conn, 20)
+        if challenge[:4] != b"SLD2":
+            raise ConnectionError("手机协议版本不匹配")
+        # 0.4 phones advertise name support. Older receivers keep the generic notification.
+        if kind == 2 and project and challenge[4:8] == b"SLD4":
+            kind = 4
+        command = bytes([kind, level])
+        tag = hmac.digest(key, challenge + command, "sha256")
+        conn.sendall(command + tag)
+        if kind == 4:
+            proof = hmac.digest(key, b"phone" + tag, "sha256")
+            if not hmac.compare_digest(read_exact(conn, 32), proof):
+                raise ConnectionError("手机身份校验失败")
+            name = " ".join(project.split())[:100].encode("utf-8")
+            conn.sendall(len(name).to_bytes(4, "big") + name + hmac.digest(key, tag + name, "sha256"))
+        if kind == 3:
+            if not apk or len(apk) > 8*1024*1024:
+                raise ValueError("更新包大小不符合要求")
+            conn.settimeout(15)
+            conn.sendall(len(apk).to_bytes(4, "big") + apk + hmac.digest(key, tag + apk, "sha256"))
+        ack = read_exact(conn, 33)
+        expected = hmac.digest(key, b"ack" + tag + ack[:1], "sha256")
+        if not hmac.compare_digest(expected, ack[1:]):
+            raise ConnectionError("手机回执验证失败")
+        if ack[0] and kind == 3:
+            raise ConnectionError("手机拒绝更新，请检查安装包版本和签名")
+        if ack[0]:
+            raise ConnectionError("请检查手机通知权限和对应的通知类别")
+        return kind
+
+
+def claim(turn):
+    """A desktop window and a Stop hook may observe the same turn."""
+    if not turn:
+        return True
+    with closing(sqlite3.connect(HOME / "deliveries.sqlite", timeout=2)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS seen (digest TEXT PRIMARY KEY, stamp INTEGER)")
+        db.execute("DELETE FROM seen WHERE stamp < ?", (time.time()-86400,))
+        digest = hashlib.sha256(turn.encode()).hexdigest()
+        return db.execute("INSERT OR IGNORE INTO seen VALUES (?,?)", (digest, int(time.time()))).rowcount == 1
+
+
+def handle(event):
+    thread = event.get("session_id") or event.get("thread_id")
+    cwd = event.get("cwd") or ""
+    if (event.get("hook_event_name") != "Stop" or event.get("agent_id")
+            or not (cwd or thread) or not SETTINGS.exists()):
+        return
+    cfg = settings()
+    owners = thread_owners()
+    sync(cfg, persist=False, owners=owners)
+    level, name = route(cfg, cwd, thread=thread, owners=owners)
+    if not level or not claim(event.get("turn_id")):
+        return
+    try:
+        version = publish(phone(), level, 2, project=name)
+        result = f"{name} · 手机已接收 · {LEVELS[level]}"
+        if version == 2:
+            result += "（旧版手机不显示项目名）"
+    except (OSError, ValueError) as exc:
+        reason = str(exc) if type(exc) in (ConnectionError, ValueError) else "检查手机接收开关和网络"
+        result = f"{name} · 发送失败 · {reason}"
+    log(result)
+    return result
+
+
+def log(text):
+    atomic_write(HOME / "last.txt", f"{datetime.now():%m-%d %H:%M:%S}  {text}".encode())
+
+
+def read_hooks():
+    data = json.loads(HOOKS.read_text(encoding="utf-8-sig")) if HOOKS.exists() else {}
+    groups = data.setdefault("hooks", {}).setdefault("Stop", [])
+    if not isinstance(groups, list):
+        raise ValueError("现有 Stop 配置格式异常，未修改")
+    return data, groups
+
+
+def ours(group):
+    handlers = group.get("hooks", [])
+    if len(handlers) != 1:
+        return False
+    command = handlers[0].get("command", "")
+    return command.endswith(f' -I "{HOME / "sld.py"}" hook') or command == f'"{HOME / "sld-hook.exe"}" hook'
+
+
+def installed():
+    return any(map(ours, read_hooks()[1]))
+
+
+def needs_update():
+    return not SCRIPT.exists() or SCRIPT.read_bytes() != ORIGIN.read_bytes() or not any(
+        ours(group) and str(SCRIPT) in group["hooks"][0]["command"] for group in read_hooks()[1])
+
+
+def configure(enable):
+    data, groups = read_hooks()
+    if not enable and not any(map(ours, groups)):
+        return
+    groups[:] = [g for g in groups if not ours(g)]
+    if enable:
+        exe = sys.executable
+        if ntpath.basename(exe).lower() == "pythonw.exe":
+            exe = str(Path(exe).with_name("python.exe"))
+        if re.search(r'[\s&()^]', exe):
+            exe = f'"{exe}"'
+        atomic_write(SCRIPT, ORIGIN.read_bytes())
+        command = f'"{SCRIPT}" hook' if FROZEN else f'{exe} -I "{SCRIPT}" hook'
+        groups.append({"hooks": [{"type": "command", "command": command,
+                                  "async": True, "timeout": 15}]})
+    elif not groups:
+        del data["hooks"]["Stop"]
+    if HOOKS.exists() and not (HOME / "hooks.before-sld.json").exists():
+        atomic_write(HOME / "hooks.before-sld.json", HOOKS.read_bytes())
+    save(HOOKS, data)
+
+
+def run_hook():
+    try:
+        if sys.stdin is not None:
+            handle(json.load(sys.stdin.buffer))
+        else:
+            # A GUI executable has no Python console, but Codex passes a Windows pipe.
+            import ctypes
+            import msvcrt
+            get_handle = ctypes.windll.kernel32.GetStdHandle
+            get_handle.restype = ctypes.c_void_p
+            fd = msvcrt.open_osfhandle(get_handle(-10), os.O_RDONLY | os.O_BINARY)
+            with os.fdopen(fd, "rb") as stream:
+                handle(json.load(stream))
+    except Exception as error:
+        try:
+            log("通知失败 · " + type(error).__name__)
+        except OSError:
+            pass
+    if sys.stdout is not None:
+        print("{}")
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["hook"]:
+    run_hook()

@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+android/build/
+android/local-test.*
+*.apk
+*.exe
+*.spec
+.build-tools/
+build/
+dist/
+site/downloads/
+.wrangler/
+*.p12
+*.password
+*.log
+*.sqlite*

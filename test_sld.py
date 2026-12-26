@@ -1,0 +1,320 @@
+import json
+import os
+import subprocess
+import sqlite3
+from datetime import datetime, timezone
+import time
+import watch
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import sld
+import pairing
+
+
+class SLDTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        home = Path(temp.name)
+        patches = patch.multiple(sld, HOME=home, CODEX=home, SCRIPT=home/"sld.py",
+                                 SETTINGS=home/"settings.json", HOOKS=home/"hooks.json")
+        patches.start()
+        self.addCleanup(patches.stop)
+        self.cfg = sld.settings()
+        self.device = sld.pairing("192.168.0.14", "1234 abcd " * 4)
+        sld.save(home/"phone.json", self.device)
+        self.cfg["projects"] = {
+            "a": dict(name="一", roots=["D:/Dev", "C:/测试 目录"], enabled=True, level=4),
+            "b": dict(name="二", roots=["D:/Dev/quiet"], enabled=False, level=5),
+        }
+        sld.save(sld.SETTINGS, self.cfg)
+
+    def test_path_matching(self):
+        for path, expected in [(r"d:\dev\sub", 4), ("D:/dev/quiet/src", 0),
+                               (r"\\?\C:\测试 目录", 4), ("D:/Developer", 0), ("E:/dev", 0)]:
+            self.assertEqual(sld.priority(self.cfg, path), expected)
+
+    def test_shared_path(self):
+        self.cfg["projects"]["b"]["roots"].append("D:/DEV")
+        self.assertEqual(sld.priority(self.cfg, "D:/dev/src"), 0)
+
+    @patch("sld.publish")
+    def test_filter_and_privacy(self, send):
+        e = dict(cwd="D:/dev", last_assistant_message="private", hook_event_name="Stop")
+        for changes in ({"agent_id": "test"}, {"hook_event_name": "SubagentStop"},
+                        {"hook_event_name": "Interrupt"}, {"cwd": "D:/Dev/quiet"}):
+            sld.handle(e | changes)
+        send.assert_not_called()
+        sld.handle(e)
+        send.assert_called_once_with(self.device, 4, 2, project="一")
+
+    def test_pairing(self):
+        self.assertEqual(sld.phone()["code"], "1234abcd" * 4)
+        for host in ["localhost", "8.8.8.8", "172.32.0.1", "127.0.0.1"]:
+            with self.assertRaises(ValueError):
+                sld.pairing(host, self.device["code"])
+        with self.assertRaises(ValueError):
+            sld.pairing("10.0.0.2", "1234")
+
+    @patch("sld.time.sleep")
+    @patch("sld.socket.create_connection")
+    def test_retry_only_before_delivery(self, connect, sleep):
+        connection = object()
+        connect.side_effect = [TimeoutError(), connection]
+        self.assertIs(sld.connect_phone(self.device, retry=True), connection)
+        self.assertEqual(connect.call_count, 2)
+
+    def test_java_interop(self):
+        java = Path(os.environ.get("JAVA_HOME") or
+                    r"D:\Download\Tool\UnityHub\Editor\6000.3.27f2\Editor\Data\PlaybackEngines\AndroidPlayer\OpenJDK")/"bin"
+        if not (java/"javac.exe").exists():
+            self.skipTest("Set JAVA_HOME to run the Java protocol test")
+        subprocess.run([java/"javac.exe", "-d", sld.HOME, "android/src/Protocol.java",
+                        "android/test/Loopback.java"], check=True)
+        store = sld.HOME/"test.p12"
+        subprocess.run([java/"keytool.exe","-genkeypair","-alias","test","-keyalg","EC",
+                        "-keystore",store,"-storepass","only-for-testing","-dname","CN=localhost"],
+                       check=True, capture_output=True)
+        with subprocess.Popen([java/"java.exe",f"-Djavax.net.ssl.keyStore={store}",
+                               "-Djavax.net.ssl.keyStorePassword=only-for-testing",
+                               "-cp",sld.HOME,"app.sld.local.Loopback","tls"],
+                              stdout=subprocess.PIPE,text=True) as tls:
+            checks = []
+            with patch.object(sld, "PORT", int(tls.stdout.readline())-1), patch.object(
+                    sld, "local_ip", return_value="127.0.0.1"):
+                device = pairing.request("127.0.0.1",checks.append)
+                self.assertEqual(device["code"],self.device["code"])
+                self.assertEqual(checks,[tls.stdout.readline().strip()])
+            self.assertEqual(tls.wait(timeout=5),0)
+        with subprocess.Popen([java/"java.exe", "-cp", sld.HOME, "app.sld.local.Loopback"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+            proc.stdin.write(self.device["code"]+"\n")
+            proc.stdin.flush()
+            device = self.device | {"host": "127.0.0.1"}
+            with patch.object(sld, "PORT", int(proc.stdout.readline())):
+                with self.assertRaises(ConnectionError):
+                    sld.publish(device | {"code": "f"*32}, 5)
+                sld.publish(device, 2, 0)
+                for level in sld.LEVELS:
+                    sld.publish(device, level, 2 if level == 4 else 1)
+                with self.assertRaisesRegex(ConnectionError, "通知权限"):
+                    sld.publish(device, 3, 2)
+                sld.publish(device, 2, 3, bytes([1,2,3]))
+                self.assertEqual(sld.publish(device, 5, 2, project="毕设 / SLD"), 4)
+            self.assertEqual(proc.wait(timeout=6), 0)
+            self.assertEqual(proc.stdout.read().splitlines(),
+                             ["0:2","1:2","1:3","2:4","1:5","2:3","3:2","4:5"])
+
+    def test_install_uninstall(self):
+        original = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "foo"}]}],
+                              "SessionStart": []}}
+        sld.save(sld.HOOKS, original)
+        sld.configure(True)
+        sld.configure(True)
+        self.assertTrue(sld.installed())
+        self.assertEqual(len(sld.read_hooks()[1]), 2)
+        sld.configure(False)
+        self.assertFalse(sld.installed())
+        self.assertEqual(json.loads(sld.HOOKS.read_text()), original)
+
+    def test_invalid_config(self):
+        sld.HOOKS.write_text("invalid")
+        with self.assertRaises(ValueError):
+            sld.configure(True)
+        self.assertEqual(sld.HOOKS.read_text(), "invalid")
+
+    def test_project_sync(self):
+        con = sqlite3.connect(sld.CODEX/"state_5.sqlite")
+        con.executescript("""
+            CREATE TABLE projects (id TEXT, name TEXT, position INTEGER);
+            CREATE TABLE project_roots (project_id TEXT, path TEXT, position INTEGER);
+            INSERT INTO projects VALUES ('a','A',1),('c','C',2);
+            INSERT INTO project_roots VALUES ('a','C:/new',1),('a','D:/new',2);
+        """)
+        con.close()
+        self.cfg["projects"]["manual:X"] = self.cfg["projects"]["b"]
+        self.assertEqual(sld.sync(self.cfg), "Codex")
+        projects = sld.settings()["projects"]
+        self.assertEqual(list(projects), ["a", "c", "manual:X"])
+        self.assertEqual(projects["a"]["roots"], ["C:/new", "D:/new"])
+        self.assertTrue(projects["a"]["enabled"])
+        self.assertFalse(projects["c"]["enabled"])
+
+    def test_weekly_activity(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE threads(id, project_id, cwd, recency_at_ms, updated_at, source)")
+        now = 1800000000
+        cutoff = now - sld.WEEK
+        db.executemany("INSERT INTO threads VALUES(?,?,?,?,?,?)", [
+            ("first", None, "D:/dev/src", cutoff*1000, now, "vscode"),
+            ("old", None, "D:/dev/quiet", cutoff*1000-1, now, "vscode"),
+            ("agent", None, "D:/dev/quiet", now*1000, now, '{"subagent":{}}'),
+            ("nested", "a", "D:/dev/quiet", None, now-10, "cli"),
+            ("other", None, "D:/developer", now*1000, now, "cli"),
+        ])
+        projects = self.cfg["projects"]
+        sld.activity(db, projects, now)
+        self.assertEqual(list(sld.visible(projects)), ["a"])
+        self.assertEqual(projects["a"]["count"], 2)
+        sld.activity(db, projects, now+sld.WEEK)
+        self.assertFalse(sld.visible(projects))
+        self.assertTrue(projects["a"]["enabled"])
+        self.assertEqual(sld.priority(self.cfg, "D:/dev"), 0)
+        db.execute("INSERT INTO threads VALUES('new',NULL,'D:/dev',NULL,?,'cli')",(now+sld.WEEK,))
+        sld.activity(db, projects, now+sld.WEEK)
+        self.assertEqual(sld.priority(self.cfg, "D:/dev"), 4)
+
+    def test_auto_and_manual(self):
+        project = self.cfg["projects"]["a"]
+        for count, level in [(1,3),(2,3),(3,4),(7,4),(8,5),(15,5)]:
+            project.update(count=count,level=0)
+            self.assertEqual(sld.priority(self.cfg,"D:/dev"), level)
+            project["level"] = 2
+            self.assertEqual(sld.priority(self.cfg,"D:/dev"), 2)
+
+    def desktop_links(self):
+        with sqlite3.connect(sld.CODEX/".codex-global-state.sqlite") as con:
+            con.execute("CREATE TABLE settings(scope,key,value)")
+            entries = {
+                "thread-project-assignments": {
+                    t: {"projectKind": "local", "projectId": "legacy-a"}
+                    for t in ("moved", "shared", "remote", "agent", "stale")
+                },
+                "thread-project-membership-host-ids": {"remote": "other-pc", "moved":"local"},
+                "projectless-thread-ids": ["loose"],
+                "app-server-project-id-by-legacy-project-id-by-host": {
+                    "local:D:/other": {"legacy-a": "b"},
+                    "local:" + str(sld.CODEX).upper(): {"legacy-a": "a"},
+                },
+            }
+            con.executemany("INSERT INTO settings VALUES('global',?,?)",
+                            [(key,json.dumps(value)) for key,value in entries.items()])
+        con.close()
+        sld.save(sld.CODEX/".codex-global-state.json", {
+            "thread-project-assignments": {"moved": {"projectId": "b"}}})
+
+    def test_desktop_membership(self):
+        self.desktop_links()
+        projects = self.cfg["projects"]
+        projects["a"]["roots"].append("D:/shared")
+        projects["b"]["roots"].append("D:/shared")
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE threads(id,project_id,cwd,updated_at,source,archived)")
+        now = 1800000000
+        db.executemany("INSERT INTO threads VALUES(?,?,?,?,?,?)", [
+            ("moved", None, "D:/old-name", now, "vscode", 1),
+            ("shared", None, "D:/shared", now-10, "vscode", 0),
+            ("loose", None, "D:/dev", now, "vscode", 0),
+            ("remote", None, "D:/dev", now, "vscode", 0),
+            ("stale", None, "D:/dev", now-sld.WEEK-1, "cli", 0),
+            ("agent", None, "D:/dev", now, "subagent", 0),
+            ("by-id", "b", "D:/dev", now, "cli", 0),
+            ("by-dir", None, "D:/dev", now, "cli", 0),
+        ])
+        owners = sld.thread_owners()
+        sld.activity(db, projects, now, owners)
+        self.assertEqual(projects["a"]["count"], 3)
+        self.assertEqual(projects["a"]["assigned"], 2)
+        self.assertEqual(projects["a"]["archived"], 1)
+        self.assertEqual(projects["b"]["count"], 1)
+        self.assertEqual(sld.priority(self.cfg, "D:/dev", thread="by-id", owners=owners), 0)
+        self.assertEqual(sld.priority(self.cfg, "D:/dev", thread="loose", owners=owners), 0)
+
+    @patch("sld.publish")
+    def test_stop_routed_by_session(self, send):
+        self.desktop_links()
+        sld.handle(dict(hook_event_name="Stop", session_id="moved", cwd="D:/old-name"))
+        send.assert_called_once_with(self.device, 4, 2, project="一")
+        send.reset_mock()
+        sld.handle(dict(hook_event_name="Stop", session_id="loose", cwd="D:/dev"))
+        send.assert_not_called()
+
+    @patch("sld.publish")
+    def test_live_window_and_hook_share_one_delivery(self, send):
+        self.desktop_links()
+        folder = sld.CODEX/"sessions"
+        folder.mkdir()
+        path = folder/"rollout-demo.jsonl"
+        def event(turn, typ="task_complete", before=0):
+            return (json.dumps(dict(timestamp=datetime.fromtimestamp(
+                time.time()-before, timezone.utc).isoformat(), type="event_msg",
+                payload=dict(type=typ,turn_id=turn,last_agent_message="private")))+"\n").encode()
+        path.write_bytes(event("previous",before=10))
+        con = sqlite3.connect(sld.CODEX/"state_5.sqlite")
+        con.execute("CREATE TABLE threads(id,cwd,rollout_path,source,archived)")
+        con.execute("INSERT INTO threads VALUES('moved','D:/old',?,'vscode',0)",(str(path),))
+        con.commit()
+        con.close()
+        listener = watch.Watcher()
+        self.assertEqual(listener.poll(), [])
+        with path.open("ab") as f:
+            f.write(event("abort","turn_aborted")+event("now")[:-1])
+        self.assertEqual(listener.poll(), [])
+        with path.open("ab") as f:
+            f.write(b"\n")
+        events = listener.poll()
+        self.assertEqual(len(events),1)
+        self.assertEqual(events[0]["turn_id"],"now")
+        self.assertNotIn("private",repr(events))
+        self.assertEqual(listener.poll(),[])
+        sld.handle(events[0])
+        sld.handle(events[0])
+        send.assert_called_once_with(self.device, 4, 2, project="一")
+
+    @patch("watch.run")
+    def test_pair_buttons_never_confuse_saved_and_quick(self, watcher):
+        import desktop
+        window = desktop.tk.Tk()
+        window.withdraw()
+        self.addCleanup(window.destroy)
+        app = desktop.App(window)
+        for title, fresh in [("发起快速配对",True),("保留原配对，仅更新地址",False),("使用备用长码",False)]:
+            app.pair()
+            dialog = next(w for w in window.winfo_children() if isinstance(w, desktop.tk.Toplevel))
+            entries = [x for x in dialog.winfo_children() if isinstance(x,desktop.ttk.Entry)]
+            self.assertEqual(entries[1].get(), "")
+            entries[1].insert(0, "a"*32)
+            with patch("pairing.request",return_value=self.device) as quick, patch("sld.publish") as check:
+                next(x for x in dialog.winfo_children() if isinstance(x,desktop.tk.Button)
+                     and x.cget("text")==title).invoke()
+                app.results.get(timeout=4)()
+                self.assertEqual(quick.called, fresh)
+                expected = self.device if title!="使用备用长码" else self.device | {"code":"a"*32}
+                check.assert_called_once_with(expected,2,0)
+
+    @patch("watch.run")
+    def test_ui(self, watcher):
+        import desktop
+        window = desktop.tk.Tk()
+        window.withdraw()
+        self.addCleanup(window.destroy)
+        app = desktop.App(window)
+        row = app.rows.winfo_children()[0]
+        switch, combo = row.winfo_children()[:2]
+        switch.invoke()
+        combo.current(1)
+        combo.event_generate("<<ComboboxSelected>>")
+        window.update()
+        project = sld.settings()["projects"]["a"]
+        self.assertFalse(project["enabled"])
+        self.assertEqual(project["level"], 2)
+        app.refresh()
+        self.assertEqual(len(app.rows.winfo_children()), 4)
+        self.assertFalse(any(w.cget("text") == "试听" for row in app.rows.winfo_children()
+                             for w in row.winfo_children() if isinstance(w,desktop.tk.Button)))
+        with patch("desktop.messagebox.showerror") as popup, patch("sld.publish", side_effect=ConnectionRefusedError):
+            app.trial.invoke()
+            app.results.get(timeout=3)()
+            popup.assert_called_once()
+            self.assertIn("开启接收", app.feedback.cget("text"))
+            self.assertFalse(app.busy)
+        self.assertIn("未响应", app.error(TimeoutError()))
+
+
+if __name__ == "__main__":
+    unittest.main()

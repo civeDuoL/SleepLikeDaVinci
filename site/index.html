@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Sleep Like DaVinci · Codex 手机提醒</title>
+  <meta name="description" content="让 Codex 在 Windows 上继续工作。回复完成后，Sleep Like DaVinci 通过同一局域网把项目名和提醒发到 Android 手机。">
+  <meta name="theme-color" content="#faf7ef">
+  <link rel="icon" href="moon.svg">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+<header><a class="brand" href="#top"><img src="moon.svg" width="37" height="37" alt="">Sleep Like DaVinci</a>
+<nav><a href="#features">提醒方式</a><a href="#guide">使用指南</a><a href="#help">常见问题</a></nav>
+<a class="repo" href="https://github.com/civeDuoL/SleepLikeDaVinci">GitHub ↗</a></header>
+<main id="top">
+  <section class="hero">
+    <div class="copy">
+      <p class="label"><i></i> CODEX 任务提醒　/　V0.5</p>
+      <h1>让 Codex 继续，<br>你先歇一会儿<span>。</span></h1>
+      <p class="lead">离开电脑去喝杯咖啡，或是小睡片刻。等 Codex 回复完，手机会告诉你，哪个项目可以回来看看了。</p>
+      <div class="actions">
+        <a class="button" id="windows" download href="downloads/SleepLikeDaVinci-0.5.exe"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M1 3l8-1v7H1zm9-1 9-1v8h-9zM1 10h8v8l-8-1zm9 0h9v9l-9-1z"/></svg>下载 Windows 版</a>
+        <a class="button alt" id="android" download href="downloads/SleepLikeDaVinci-0.5.apk"><svg viewBox="0 0 20 20" aria-hidden="true"><path fill-rule="evenodd" d="m3.4 3 .8-.5 2.2 3.3a10 10 0 0 1 7.2 0l2.2-3.3.8.5-2.1 3.3A9.6 9.6 0 0 1 20 15H0a9.6 9.6 0 0 1 5.5-8.7ZM5.5 10a1 1 0 1 0 0 2 1 1 0 1 0 0-2m9 0a1 1 0 1 0 0 2 1 1 0 1 0 0-2"/></svg>下载 Android 版</a>
+      </div>
+      <p class="meta">Windows 10 / 11 x64　·　Android 8.0+　·　<a href="downloads/SHA256SUMS.txt">文件校验</a></p>
+    </div>
+    <div class="art" aria-label="电脑和手机联动示意">
+      <div class="moon"></div><div class="orbit"></div><b class="star one">✦</b><b class="star two">✦</b><b class="star three">✧</b>
+      <div class="screen">
+        <div class="bar"><i></i><i></i><i></i><span>Sleep Like DaVinci</span></div>
+        <div class="panel">
+          <span class="online">●　正在监听</span>
+          <strong>项目提醒</strong>
+          <div class="row"><i></i>个人网站 <em>普通</em></div>
+          <div class="row picked"><i></i>夜航计划 <em>紧急</em></div>
+          <div class="row"><i></i>实验笔记 <em>高</em></div>
+          <button id="demo">模拟任务完成　→</button>
+        </div>
+      </div>
+      <div class="phone"><div class="notch"></div><div class="sky"></div><div class="clock">23:08</div>
+        <div id="note" aria-live="polite"><small><img src="moon.svg" width="16" height="16" alt="">SLD · 刚刚</small><strong>夜航计划</strong>本轮任务已完成</div>
+        <div class="hills"></div>
+      </div>
+    </div>
+  </section>
+  <section id="features" class="dark">
+    <div class="modes"><div><p class="label">01　/　提醒方式</p><h2>什么时候打扰你，<br>由你决定。</h2><p>为每个项目单独选择提醒强度。打开自动档后，SLD 会参考近七天有活动的主对话数量，调整提醒方式。</p></div>
+    <div class="list">
+      <div><i>01</i><b>静默</b><span>留在通知栏，稍后再看。</span></div>
+      <div><i>02</i><b>普通</b><span>一声系统提示音，适合短暂离开。</span></div>
+      <div><i>03</i><b>高</b><span>提示音加振动，手机放在口袋里也能察觉。</span></div>
+      <div><i>04</i><b>紧急</b><span>用闹钟音量响铃，最长 30 秒，可随时停止。</span></div>
+    </div></div>
+  </section>
+  <section id="guide">
+    <p class="label"><i></i> 02　/　使用指南</p><h2>第一次连接</h2>
+    <div class="steps">
+      <article><small>01　/　安装两端</small><h3>接入同一局域网</h3><p>在电脑双击运行 EXE，在手机安装 APK。允许手机发送通知，点「开启接收」。电脑也可以用网线接入同一路由器。</p></article>
+      <article><small>02　/　核对校验码</small><h3>先手机，再电脑</h3><p>手机点「快速配对」。在电脑的「配对手机」里填入手机 IP，点「发起快速配对」。确认两端校验码完全一致后，在手机上允许。</p></article>
+      <article><small>03　/　开始监听</small><h3>选好项目，听一次</h3><p>先调低手机闹钟音量，再点「紧急试听」。打开要接收提醒的项目，看到「正在监听」后就可以最小化电脑窗口。</p></article>
+    </div>
+  </section>
+  <section id="help"><div><p class="label">03　/　常见问题</p><h2>离开电脑之前</h2></div>
+    <div>
+      <details open><summary>会把对话传到哪里？</summary><p>SLD 在电脑上识别完成事件。提醒通过局域网发送项目显示名、事件类型和强度，不传对话正文和代码。提醒包经过身份校验，内容未加密，请仅在可信网络使用。</p></details>
+      <details><summary>快速配对一直等不到连接？</summary><p>核对手机当前的 IP，避开访客 Wi-Fi 和开启设备隔离的网络。重新点手机「快速配对」后，在 90 秒内从电脑发起连接。也可在手机右上角菜单复制备用长码，在电脑选「使用备用长码」。</p></details>
+      <details><summary>锁屏后一定会响吗？</summary><p>手机系统的后台限制、网络休眠、音量和勿扰模式均可能影响提醒。首次使用建议锁屏几分钟后再试听。请保留独立的起床闹钟。</p></details>
+      <details><summary>收到提醒代表项目已经完成吗？</summary><p>一轮回复结束就会触发通知。Codex 也可能在等你回答问题，请回到对应项目核对结果。电脑端默认需要保持运行，关闭窗口后若想继续监听，可按仓库说明配置后台钩子。</p></details>
+      <details><summary>如何升级手机端？</summary><p>使用新版 Windows 程序，保持手机开启接收，点电脑端「更新手机端」。手机验证后会显示更新图标，点图标并按系统提示安装。0.2 及更早版本需先覆盖安装 APK。</p></details>
+    </div>
+  </section>
+</main>
+<footer><a href="#top">Sleep Like DaVinci ↑</a><span>Windows + Android　/　0.5</span><a href="https://github.com/civeDuoL/SleepLikeDaVinci/issues">反馈问题 ↗</a></footer>
+</body></html>

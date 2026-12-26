@@ -1,0 +1,94 @@
+"""Follow new task_complete records in local Codex sessions while the window is open."""
+import json
+import sqlite3
+import time
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
+
+import sld
+
+
+def sessions():
+    db = max(sld.CODEX.glob("state_*.sqlite"), key=lambda file: file.stat().st_mtime, default=None)
+    if db is None:
+        raise FileNotFoundError("Codex state unavailable")
+    with closing(sqlite3.connect(db.as_uri()+"?mode=ro", uri=True, timeout=1)) as con:
+        return con.execute("""
+            SELECT id,cwd,rollout_path FROM threads WHERE archived=0
+            AND coalesce(lower(source),'') NOT LIKE '%subagent%'
+            AND rollout_path IS NOT NULL
+        """).fetchall()
+
+
+class Watcher:
+    def __init__(self):
+        self.since = time.time()
+        self.offsets = {}
+        self.root = sld.normalize(str((sld.CODEX / "sessions").resolve())) + "\\"
+
+    def poll(self):
+        events = []
+        for thread, cwd, raw in sessions():
+            path = Path(raw)
+            if path.suffix != ".jsonl" or not path.name.startswith("rollout-"):
+                continue
+            try:
+                if not sld.normalize(str(path.resolve())).startswith(self.root):
+                    continue
+                stat = path.stat()
+                if raw not in self.offsets and stat.st_mtime < self.since - 1:
+                    self.offsets[raw] = stat.st_size
+                    continue
+                start = self.offsets.get(raw)
+                if start == stat.st_size:
+                    continue
+                if start is None or start > stat.st_size:
+                    start = max(0, stat.st_size - 4*1024*1024)
+                with path.open("rb") as f:
+                    f.seek(start)
+                    while True:
+                        line = f.readline()
+                        if not line.endswith(b"\n"):
+                            break
+                        self.offsets[raw] = f.tell()
+                        if b"task_complete" not in line[:256]:
+                            continue
+                        try:
+                            record = json.loads(line)
+                            payload = record["payload"]
+                            if record["type"] != "event_msg" or payload.get("type") != "task_complete":
+                                continue
+                            stamp = datetime.fromisoformat(record["timestamp"].replace("Z", "+00:00")).timestamp()
+                            turn = payload["turn_id"]
+                            if not turn or stamp < max(self.since, time.time()-120):
+                                continue
+                            events.append(dict(hook_event_name="Stop", session_id=thread,
+                                               cwd=cwd, turn_id=turn))
+                        except (KeyError, ValueError, TypeError, AttributeError):
+                            continue
+            except OSError:
+                continue
+        return events
+
+
+def run(stop, report):
+    watcher = Watcher()
+    state = None
+    while not stop.is_set():
+        try:
+            events = watcher.poll()
+            if state != "active":
+                state = "active"
+                report(state, "")
+            for event in events:
+                if stop.is_set():
+                    break
+                result = sld.handle(event)
+                if result:
+                    report("notice", result)
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            if state != "error":
+                state = "error"
+                report(state, "监听暂不可用，正在重试 · " + type(exc).__name__)
+        stop.wait(2)
