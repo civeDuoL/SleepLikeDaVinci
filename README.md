@@ -1,6 +1,6 @@
-# Sleep Like DaVinci · Windows 0.5 / Android 0.5
+# Sleep Like DaVinci · Windows 0.5.1 / Android 0.5.1
 
-[官网与下载](https://sleep-like-davinci.pages.dev/) · [Windows x64](https://sleep-like-davinci.pages.dev/downloads/SleepLikeDaVinci-0.5.exe) · [Android](https://sleep-like-davinci.pages.dev/downloads/SleepLikeDaVinci-0.5.apk) · [SHA-256](https://sleep-like-davinci.pages.dev/downloads/SHA256SUMS.txt)
+[官网与下载](https://sleep-like-davinci.pages.dev/) · [Windows x64](https://sleep-like-davinci.pages.dev/downloads/SleepLikeDaVinci-0.5.1.exe) · [Android](https://sleep-like-davinci.pages.dev/downloads/SleepLikeDaVinci-0.5.1.apk) · [SHA-256](https://sleep-like-davinci.pages.dev/downloads/SHA256SUMS.txt)
 
 Windows 控制端打开时监听 Codex 主对话新增的完成记录，根据项目设置直接通知同一局域网内的 Android 手机。手机通过 Wi-Fi 接收，不使用微信、ntfy、Google 推送或中转服务器。
 
@@ -10,14 +10,14 @@ Windows 控制端打开时监听 Codex 主对话新增的完成记录，根据�
 2. 手机与电脑连入同一可信局域网。手机打开 SLD，点 **开启接收** 并允许通知。已配对且地址未变化时直接跳到第 4 步。
 3. 在手机点 **快速配对** 并保持界面打开。90 秒内在电脑点 **配对手机**，填写手机 IPv4 地址，点 **发起快速配对**。核对两端的 8 位校验码，只在你主动发起且完全一致时在手机确认。已有配对时也能重新发起。只更换地址可选 **保留原配对，仅更新地址**。备用方式为点手机 **⋮ → 查看或复制备用长码**，将长码安全传到电脑填写，点 **使用备用长码**。不要公开长码。
 4. **先调低手机闹钟音量**，点电脑上的 **紧急试听**。从手机通知栏或应用内点 **停止响铃**。再锁屏试听，确认手机待机时也能收到。测试不依赖项目开关或 Codex 接入。
-5. Windows 显示 **正在监听** 后就可以接收自动通知。保持窗口开启或最小化。要在关闭窗口后继续接收，可选 **启用后台钩子**，在终端运行 `codex` 并输入 `/hooks`，核对并信任运行本机 Python 和 `%USERPROFILE%\.sld\sld.py` 的用户级 Stop 命令，重启 Codex。已经安装旧版钩子时请点 **更新后台钩子**。[Codex 钩子文档](https://developers.openai.com/codex/hooks/)
+5. Windows 显示 **正在监听** 后就可以接收自动通知。保持窗口开启或最小化。要在关闭窗口后继续接收，可选 **启用后台钩子**，在终端运行 `codex` 并输入 `/hooks`，核对并信任用户级 Stop 命令（便携版运行 `%USERPROFILE%\.sld\sld-hook.exe`，源码版用本机 Python 运行该目录的 `sld.py`），重启 Codex。已经安装旧版钩子时请点 **更新后台钩子**。[Codex 钩子文档](https://developers.openai.com/codex/hooks/)
 6. 只打开想接收提醒的项目，选好档位。在对应项目中发一条“只回复 OK”验证。可再用关闭提醒的项目做对照。点击 **刷新清单** 查看最近一次自动发送记录。
 
 ## 应用内更新
 
 0.2 没有应用内更新入口，需手动覆盖一次。Windows 便携版内置同版本 APK，也能使用 EXE 同目录下的新版 APK。手机开启接收，电脑点 **更新手机端** 即可通过局域网传送。0.3 用户在 **应用更新** 下点 **安装更新**。0.4 及更高版本收到并验证更高版本后才显示右上角更新图标。点击图标并按 Android 提示确认。首次使用时系统可能要求为 SLD 允许安装应用，授权后返回再点安装。更新后重新开启接收。
 
-电脑按文件名中的数字版本选择最新的 `SleepLikeDaVinci-*.apk`。手机检查传输完整性、包名、签名和版本号，只允许安装同签名且版本号更高的 SLD。最大 8 MiB。仅支持局域网分发 Android 更新，未配置公网发布服务器。
+电脑按文件名中的数字版本选择最新的 `SleepLikeDaVinci-*.apk`。手机检查传输完整性、包名、签名和版本号，只允许安装同签名且版本号更高的 SLD。最大 8 MiB。应用内更新通过局域网传送，官网也提供 APK 手动下载。
 
 ## 提醒档位
 

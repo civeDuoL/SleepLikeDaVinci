@@ -1,4 +1,4 @@
-"""Sleep Like DaVinci 0.5 – Windows Codex Stop hook and local settings."""
+"""Sleep Like DaVinci 0.5.1 – Windows Codex Stop hook and local settings."""
 import hashlib
 import hmac
 import ipaddress

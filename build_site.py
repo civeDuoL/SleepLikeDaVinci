@@ -4,7 +4,7 @@ from hashlib import sha256
 from shutil import copyfile
 
 root = Path(__file__).resolve().parent
-version = "0.5"
+version = "0.5.1"
 downloads = root / "site" / "downloads"
 downloads.mkdir(exist_ok=True)
 hashes = []

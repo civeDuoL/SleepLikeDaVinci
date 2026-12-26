@@ -32,14 +32,17 @@ final class QuickPair {
     }
 
     private SSLContext context() throws Exception {
-        String alias = "sld-local-pairing";
+        // Key authorizations are immutable. Upgrades need a new TLS-only key.
+        String alias = "sld-local-pairing-tls-v2";
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
         if (!store.containsAlias(alias)) {
             KeyPairGenerator gen = KeyPairGenerator.getInstance("EC", "AndroidKeyStore");
             gen.initialize(new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN | KeyProperties.PURPOSE_VERIFY)
                     .setAlgorithmParameterSpec(new java.security.spec.ECGenParameterSpec("secp256r1"))
-                    .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
+                    // Conscrypt may sign an already hashed handshake transcript.
+                    .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256,
+                            KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
                     .build());
             gen.generateKeyPair();
         }

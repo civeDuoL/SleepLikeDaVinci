@@ -14,7 +14,7 @@ BT = SDK/"build-tools"/"36.0.0"
 JAR = SDK/"platforms"/"android-36"/"android.jar"
 OUT = ROOT/"build"
 OUT.mkdir(exist_ok=True)
-APK = ROOT.parent/"SleepLikeDaVinci-0.5.apk"
+APK = ROOT.parent/"SleepLikeDaVinci-0.5.1.apk"
 KEY = ROOT/"local-test.p12"
 PASSWORD = ROOT/"local-test.password"
 

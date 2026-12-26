@@ -8,7 +8,7 @@ from PIL import Image, ImageDraw
 
 root = Path(__file__).resolve().parent
 os.chdir(root)
-version = "0.5"
+version = "0.5.1"
 apk = root / f"SleepLikeDaVinci-{version}.apk"
 if not apk.is_file():
     raise SystemExit("Build android/build.py first")

@@ -31,7 +31,7 @@ def button(parent, text, action, primary=False):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("Sleep Like DaVinci   /   0.5")
+        root.title("Sleep Like DaVinci   /   0.5.1")
         icon = sld.Path(__file__).parent / "sld.ico"
         if icon.is_file():
             root.iconbitmap(str(icon))
