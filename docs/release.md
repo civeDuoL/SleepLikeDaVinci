@@ -52,6 +52,7 @@ Windows 便携版没有 Authenticode 签名。发版前检查 [SHA-256 清单](h
 - 用临时数据库覆盖迁移的项目归属、共享目录、七天边界、归档对话、钩子安装卸载和轮次去重。
 - 用实际 Tk 控件覆盖自动补点、长码分组、粘贴、退格、草稿保护与三种配对按钮的分流。
 - [Loopback.java](../android/test/Loopback.java) 直接复用 Android 的 `Protocol` 与 `Discovery` 类，验证 UDP 候选和认证响应、TLS 双端校验码、拒绝确认、错误密钥、中文项目名、不同提醒强度和更新数据。
+- `test_handover_delivers_once_to_a_new_address` 用两个回环地址模拟 DHCP 换址。旧地址无法连接后，必须先完成带身份校验的 UDP 查询，再从新地址收到无声验证回执，保存新地址，最后只送达一次项目提醒。
 - [LocalPhone.java](../android/test/LocalPhone.java) 用于同机手工验收 Windows 便携版。它只接受本机私网地址，使用一次性测试密钥，模拟一次配对与无声验证。只在隔离的测试用户目录运行，不要拿它替换日常配置。它不会发出真实手机铃声。
 
 ## 真机验收清单

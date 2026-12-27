@@ -68,13 +68,35 @@ class SLDTest(unittest.TestCase):
         self.assertIs(sld.connect_phone(self.device, retry=True), connection)
         self.assertEqual(connect.call_count, 2)
 
-    def test_java_interop(self):
+    def compile_receiver(self):
         java = Path(os.environ.get("JAVA_HOME") or
                     r"D:\Download\Tool\UnityHub\Editor\6000.3.27f2\Editor\Data\PlaybackEngines\AndroidPlayer\OpenJDK")/"bin"
         if not (java/"javac.exe").exists():
             self.skipTest("Set JAVA_HOME to run the Java protocol test")
         subprocess.run([java/"javac.exe", "-d", sld.HOME, "android/src/Protocol.java", "android/src/Discovery.java",
                         "android/test/Loopback.java"], check=True)
+        return java
+
+    def test_handover_delivers_once_to_a_new_address(self):
+        java = self.compile_receiver()
+        with subprocess.Popen([java/"java.exe", "-cp", sld.HOME, "app.sld.local.Loopback",
+                               "handover"], stdout=subprocess.PIPE, text=True) as server:
+            tcp, udp = map(int, server.stdout.readline().split())
+            device = self.device | {"host": "127.0.0.2"}
+            sld.save(sld.HOME/"phone.json", device)
+            find = sld.find_phones
+            def loopback(host):
+                self.assertIn(host, ["127.0.0.1", "127.0.0.2"])
+                return host
+            with patch.multiple(sld, PORT=tcp, DISCOVERY_PORT=udp, local_ip=loopback,
+                                find_phones=lambda code: find(code, destination="127.0.0.1")):
+                self.assertEqual(sld.publish(sld.phone(), 4, 2, project="Demo"), 4)
+                self.assertEqual(sld.phone(), device | {"host": "127.0.0.1"})
+            self.assertEqual(server.wait(timeout=5), 0)
+            self.assertEqual(server.stdout.read().splitlines(), ["verified", "delivered"])
+
+    def test_java_interop(self):
+        java = self.compile_receiver()
         for args in [[], ["pairing"]]:
             with subprocess.Popen([java/"java.exe", "-cp", sld.HOME, "app.sld.local.Loopback",
                                    "udp", *args], stdout=subprocess.PIPE, text=True) as udp:

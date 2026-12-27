@@ -8,7 +8,45 @@ import java.net.InetAddress;
 
 // Host-only receiver for the Python integration test. No Android APIs needed.
 public final class Loopback {
+    // The previous address is unreachable. Answer discovery on a new loopback
+    // address, verify the saved key, and accept exactly one project reminder.
+    private static void handover() throws Exception {
+        InetAddress ip = InetAddress.getByName("127.0.0.1");
+        String key = "1234abcd1234abcd1234abcd1234abcd";
+        try (ServerSocket phone = new ServerSocket(0, 4, ip);
+             java.net.DatagramSocket udp = new java.net.DatagramSocket(0, ip)) {
+            phone.setSoTimeout(6500);
+            udp.setSoTimeout(5000);
+            System.out.println(phone.getLocalPort() + " " + udp.getLocalPort());
+            byte[] buf = new byte[64];
+            java.net.DatagramPacket query = new java.net.DatagramPacket(buf, buf.length);
+            udp.receive(query);
+            byte[] answer = Discovery.reply(java.util.Arrays.copyOf(buf, query.getLength()), ip, key, false);
+            if (answer == null) throw new AssertionError("No authenticated address query");
+            udp.send(new java.net.DatagramPacket(answer, answer.length, ip, query.getPort()));
+            for (int i = 0; i < 2; i++) {
+                try (Socket client = phone.accept()) {
+                    Protocol.receive(client, key, (kind, level, data) -> {
+                        if (kind == 0 && level == 2 && data == null) System.out.println("verified");
+                        else if (kind == 4 && level == 4 && new String(data, "UTF-8").equals("Demo"))
+                            System.out.println("delivered");
+                        else throw new AssertionError("Unexpected command");
+                        return true;
+                    });
+                }
+            }
+            phone.setSoTimeout(300);
+            try (Socket extra = phone.accept()) {
+                throw new AssertionError("Duplicate notification");
+            } catch (java.net.SocketTimeoutException expected) {}
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        if (args.length > 0 && args[0].equals("handover")) {
+            handover();
+            return;
+        }
         if (args.length > 0 && args[0].equals("udp")) {
             InetAddress host = InetAddress.getByName("127.0.0.1");
             if (!Discovery.sameSubnet(host, InetAddress.getByName("127.0.0.5"), 24)
