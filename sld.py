@@ -1,4 +1,4 @@
-"""Sleep Like DaVinci 0.5.1 – Windows Codex Stop hook and local settings."""
+"""Sleep Like DaVinci – Windows Codex Stop hook and local settings."""
 import hashlib
 import hmac
 import ipaddress
@@ -6,6 +6,7 @@ import json
 import ntpath
 import os
 import re
+import secrets
 import socket
 import sqlite3
 import sys
@@ -24,7 +25,9 @@ FROZEN = getattr(sys, "frozen", False)
 ORIGIN = Path(sys.executable) if FROZEN else Path(__file__)
 SCRIPT = HOME / ("sld-hook.exe" if FROZEN else "sld.py")
 LEVELS = {2: "静默", 3: "普通", 4: "高", 5: "紧急"}
+VERSION = "0.6.0"
 PORT = 47861
+DISCOVERY_PORT = PORT + 2
 LAN = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 WEEK = 7 * 86400
 
@@ -260,6 +263,58 @@ def phone():
     return pairing(**json.loads(path.read_text(encoding="utf-8"))) if path.exists() else None
 
 
+def find_phones(code=None, *, timeout=1.25, destination="255.255.255.255"):
+    """Broadcast once per round to SLD only. Public hints require user pairing."""
+    nonce = secrets.token_bytes(16)
+    key = bytes.fromhex(code) if code else None
+    query = (b"SLD6F" if key else b"SLD6Q") + nonce
+    if key:
+        query += hmac.digest(key, query, "sha256")
+    expected = (b"SLD6R" if key else b"SLD6P") + nonce
+    found = set()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        udp.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        for _ in range(2):
+            udp.sendto(query, (destination, DISCOVERY_PORT))
+            end = time.monotonic() + timeout / 2
+            while time.monotonic() < end:
+                udp.settimeout(max(0.001, end - time.monotonic()))
+                try:
+                    response, (host, port) = udp.recvfrom(64)
+                except TimeoutError:
+                    break
+                if (port != DISCOVERY_PORT or len(response) != (57 if key else 25)
+                        or not response.startswith(expected)
+                        or socket.inet_ntoa(response[21:25]) != host):
+                    continue
+                if key and not hmac.compare_digest(response[25:], hmac.digest(key, response[:25], "sha256")):
+                    continue
+                try:
+                    found.add(local_ip(host))
+                except ValueError:
+                    continue
+            if found and key:
+                break
+    return sorted(found)
+
+
+def rediscover(device):
+    """Return a verified address or None. Never accept a public pairing hint here."""
+    try:
+        hosts = find_phones(device["code"])
+        if len(hosts) != 1:
+            return None
+        new = pairing(hosts[0], device["code"])
+        if new != device:
+            publish(new, 2, 0)
+            if phone() != device:
+                return None  # Keep any pairing completed while the query was in flight.
+            save(HOME / "phone.json", new)
+        return new
+    except (OSError, ValueError):
+        return None
+
+
 def read_exact(conn, count):
     data = bytearray()
     while len(data) < count:
@@ -270,14 +325,18 @@ def read_exact(conn, count):
     return bytes(data)
 
 
-def connect_phone(device, retry=False):
+def connect_phone(device, retry=False, *, recover=False):
     address = (device["host"], PORT)
     try:
         return socket.create_connection(address, timeout=4)
     except OSError:
+        if recover:
+            current = rediscover(device)
+            if current:
+                return socket.create_connection((current["host"], PORT), timeout=4)
         if not retry:
             raise
-        # No command has been sent yet. Only retry opening the connection.
+        # Only retry if no command has been sent.
         time.sleep(0.6)
         return socket.create_connection(address, timeout=4)
 
@@ -289,7 +348,7 @@ def publish(device, level, kind=1, apk=None, *, project=""):
     if level not in LEVELS or kind not in (0, 1, 2, 3):
         raise ValueError("通知参数无效")
     key = bytes.fromhex(device["code"])
-    with connect_phone(device, retry=kind in (2, 3)) as conn:
+    with connect_phone(device, retry=kind in (2, 3), recover=kind != 0) as conn:
         challenge = read_exact(conn, 20)
         if challenge[:4] != b"SLD2":
             raise ConnectionError("手机协议版本不匹配")

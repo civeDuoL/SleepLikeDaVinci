@@ -74,6 +74,12 @@ class Watcher:
 
 def run(stop, report):
     watcher = Watcher()
+    try:
+        device = sld.phone()
+        if device and sld.rediscover(device) and not stop.is_set():
+            report("device", "")
+    except (OSError, ValueError):
+        pass
     state = None
     while not stop.is_set():
         try:

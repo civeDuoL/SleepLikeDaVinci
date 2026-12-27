@@ -10,6 +10,7 @@ build/
 dist/
 site/downloads/
 .wrangler/
+.sld-archive/
 *.p12
 *.password
 *.log

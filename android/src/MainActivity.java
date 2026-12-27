@@ -131,7 +131,7 @@ public final class MainActivity extends Activity {
         address = text(top,"",15,0xffc1ddff);
         space(top);
         toggle = button(top,"开启接收",0xffc1ddff,INK,v -> {
-            if (!ReceiverService.listening.isEmpty()) stopService(new Intent(this,ReceiverService.class));
+            if (ReceiverService.enabled) stopService(new Intent(this,ReceiverService.class));
             else startListening();
         });
         LinearLayout lower = panel(body,WHITE,true,wide);
@@ -143,6 +143,11 @@ public final class MainActivity extends Activity {
         last.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("最近提醒")
                 .setMessage(last.getText()).setPositiveButton("关闭",null).show());
         quick = button(lower,"快速配对",BLUE,WHITE,v -> {
+            if (pendingPair != null && pendingPair.isActive()) {
+                cancelPair();
+                ReceiverService.pairStatus = "已取消，未修改配对信息";
+                return;
+            }
             if (ReceiverService.listening.isEmpty()) {
                 Toast.makeText(this,"请先开启接收",Toast.LENGTH_SHORT).show();
                 return;
@@ -159,7 +164,12 @@ public final class MainActivity extends Activity {
         m.getMenu().add("系统通知设置").setOnMenuItemClickListener(v -> { notificationSettings(); return true; });
         m.getMenu().add("查看或复制备用长码").setOnMenuItemClickListener(v -> {
             String key = prefs.getString("key","").toUpperCase(Locale.ROOT);
-            new AlertDialog.Builder(this).setTitle("备用配对码").setMessage(key.substring(0,16)+"\n"+key.substring(16))
+            StringBuilder groups = new StringBuilder();
+            for (int i = 0; i < key.length(); i += 4) {
+                if (i > 0) groups.append(i % 16 == 0 ? "\n" : " ");
+                groups.append(key, i, i + 4);
+            }
+            new AlertDialog.Builder(this).setTitle("备用配对码").setMessage(groups.toString())
                     .setNegativeButton("关闭",null)
                     .setPositiveButton("复制",(d,w)-> {
                         ClipData clip = ClipData.newPlainText("SLD",key);
@@ -222,15 +232,21 @@ public final class MainActivity extends Activity {
         @Override public void run() {
             String ip = ReceiverService.listening;
             boolean running = !ip.isEmpty();
-            if (!running && pendingPair != null) cancelPair();
+            boolean enabled = ReceiverService.enabled;
+            if (pendingPair != null && pendingPair.isActive()) {
+                if (!running || !pendingPair.matches(ip)) {
+                    cancelPair();
+                    if (enabled) ReceiverService.pairStatus = "网络已变更，请按新地址重新发起快速配对";
+                } else pendingPair.refresh();
+            }
             String version = prefs.getString("upgradeName", "");
             install.setVisibility(version.isEmpty() ? View.GONE : View.VISIBLE);
-            status.setText(running ? "正在接收提醒" : "接收已关闭");
-            address.setText(running ? "手机 IP   "+ip : "开启接收后显示手机地址");
-            toggle.setText(running ? "关闭接收" : "开启接收");
+            status.setText(running ? "正在接收提醒" : enabled ? "正在连接 Wi-Fi" : "接收已关闭");
+            address.setText(running ? "手机 IP   "+ip : enabled ? "连接后自动恢复接收" : "开启接收后显示手机地址");
+            toggle.setText(enabled ? "关闭接收" : "开启接收");
             stop.setVisibility(ReceiverService.ringing ? View.VISIBLE : View.GONE);
             quick.setVisibility(ReceiverService.ringing ? View.GONE : View.VISIBLE);
-            last.setText(ReceiverService.error.isEmpty() ? prefs.getString("last",
+            last.setText(ReceiverService.error.isEmpty() ? !ReceiverService.pairStatus.isEmpty() ? ReceiverService.pairStatus : prefs.getString("last",
                     running ? "等待电脑发来第一条提醒" : "连接同一 Wi-Fi 后开启接收") : ReceiverService.error);
             showAlert();
             main.postDelayed(this, 400);

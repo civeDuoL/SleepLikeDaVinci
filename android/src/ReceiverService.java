@@ -17,25 +17,45 @@ public final class ReceiverService extends Service {
     static final String[] LABELS = {"", "", "静默", "普通", "高", "紧急"};
     static volatile String listening = "";
     static volatile String error = "";
+    static volatile String pairStatus = "";
+    static volatile boolean enabled;
     static volatile boolean ringing;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable silence = this::mute;
     private volatile boolean closed;
     private volatile ServerSocket server;
+    private volatile DatagramSocket discovery;
     private Thread worker;
     private MediaPlayer player;
     private NotificationManager notifications;
     private SharedPreferences prefs;
 
+    private static final class Link {
+        final Network wifi;
+        final InetAddress address;
+        final int prefix;
+        Link(Network network, LinkAddress link) {
+            wifi = network;
+            address = link.getAddress();
+            prefix = link.getPrefixLength();
+        }
+    }
+
     static InetAddress wifi(Context context) {
+        Link link = wifiLink(context);
+        return link == null ? null : link.address;
+    }
+
+    private static Link wifiLink(Context context) {
         ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
         for (Network network : cm.getAllNetworks()) {
             NetworkCapabilities caps = cm.getNetworkCapabilities(network);
             LinkProperties links = cm.getLinkProperties(network);
-            if (caps == null || links == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue;
+            if (caps == null || links == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
             for (LinkAddress link : links.getLinkAddresses()) {
                 InetAddress ip = link.getAddress();
-                if (ip instanceof Inet4Address && ip.isSiteLocalAddress()) return ip;
+                if (ip instanceof Inet4Address && ip.isSiteLocalAddress()) return new Link(network, link);
             }
         }
         return null;
@@ -72,66 +92,101 @@ public final class ReceiverService extends Service {
         String cmd = intent == null ? null : intent.getAction();
         if (STOP.equals(cmd) || MUTE.equals(cmd)) {
             mute();
-            if (STOP.equals(cmd) || server == null) stopSelf();
+            if (STOP.equals(cmd) || !enabled) stopSelf();
             return START_NOT_STICKY;
         }
         startForeground(1, notice("listener", "SLD 正在接收", "仅接收已配对电脑的局域网提醒")
                 .setOngoing(true).addAction(0, "关闭接收", action(STOP)).build());
         if (worker == null) {
-            error = "";
+            enabled = true;
+            error = pairStatus = "";
             worker = new Thread(this::listen, "sld-wifi");
             worker.start();
         }
         return START_NOT_STICKY;
     }
 
-    private final Runnable checkNetwork = new Runnable() {
-        @Override public void run() {
-            InetAddress host = wifi(ReceiverService.this);
-            if (host == null || !listening.equals(host.getHostAddress())) {
-                error = "网络已变更，请重新开启接收";
-                stopSelf();
-            } else main.postDelayed(this, 5000);
+    private void startDiscovery(Link link) {
+        // Broadcast support varies by Wi-Fi network. A failure here never disables TCP.
+        try {
+            DatagramSocket udp = new DatagramSocket(null);
+            discovery = udp;
+            if (closed) { udp.close(); return; }
+            udp.setReuseAddress(true);
+            udp.bind(new InetSocketAddress(Discovery.PORT));
+            link.wifi.bindSocket(udp);
+            String ip = link.address.getHostAddress();
+            new Thread(() -> {
+                try (DatagramSocket socket = udp) {
+                    Discovery.serve(socket, link.address, link.prefix, () -> prefs.getString("key", ""),
+                            () -> !closed && ip.equals(listening) && QuickPair.available(ip));
+                } catch (java.io.IOException ignored) {}
+            }, "sld-discovery").start();
+        } catch (Exception ignored) {
+            if (discovery != null) discovery.close();
         }
-    };
+    }
 
     private void listen() {
-        try {
-            InetAddress host = wifi(this);
-            if (host == null) throw new SocketException();
-            try (ServerSocket listener = new ServerSocket(Protocol.PORT, 8, host)) {
-                server = listener;
-                main.post(() -> {
-                    if (closed) return;
-                    listening = host.getHostAddress();
-                    main.postDelayed(checkNetwork, 5000);
-                });
-                while (!closed) {
-                    Socket incoming = listener.accept();
-                    try (Socket client = incoming) {
-                        if (!client.getInetAddress().isSiteLocalAddress()) continue;
-                        String key = prefs.getString("key", "");
-                        Protocol.receive(client, key, (kind, level, data) -> {
-                            if (kind == 3) return !closed && key.equals(prefs.getString("key", ""))
-                                    && Upgrade.stage(this, data);
-                            String project = kind == 4 ? new String(data, java.nio.charset.StandardCharsets.UTF_8) : "";
-                            FutureTask<Boolean> task = new FutureTask<>(() -> !closed &&
-                                    key.equals(prefs.getString("key", "")) && deliver(kind, level, project));
-                            main.post(task);
-                            try { return task.get(3, TimeUnit.SECONDS); }
-                            finally { task.cancel(false); }
-                        });
-                    } catch (Exception ignored) {
-                        // Invalid or incomplete clients do not produce notifications.
+        while (!closed) {
+            try {
+                Link link = wifiLink(this);
+                if (link == null) {
+                    error = "正在等待 Wi-Fi，连接后自动恢复";
+                } else {
+                    try (ServerSocket listener = new ServerSocket()) {
+                        server = listener;
+                        if (closed) return;
+                        listener.setReuseAddress(true);
+                        listener.bind(new InetSocketAddress(link.address, Protocol.PORT), 8);
+                        listener.setSoTimeout(3000);
+                        error = "";
+                        listening = link.address.getHostAddress();
+                        startDiscovery(link);
+                        long check = SystemClock.elapsedRealtime() + 3000;
+                        while (!closed) {
+                            if (SystemClock.elapsedRealtime() >= check) {
+                                Link current = wifiLink(this);
+                                if (current == null || !link.address.equals(current.address)
+                                        || !link.wifi.equals(current.wifi) || link.prefix != current.prefix) break;
+                                check = SystemClock.elapsedRealtime() + 3000;
+                            }
+                            try {
+                                receive(listener.accept());
+                            } catch (SocketTimeoutException ignored) {
+                                // Recheck the network even when no client connects.
+                            }
+                        }
                     }
                 }
+            } catch (Exception e) {
+                if (!closed) error = "无法监听，请检查 Wi-Fi。正在自动重试";
+            } finally {
+                if (discovery != null) discovery.close();
+                if (!closed) listening = "";
             }
-        } catch (Exception e) {
-            main.post(() -> {
-                if (closed) return;
-                error = "无法监听，请检查 Wi-Fi 后重试";
-                stopSelf();
+            if (closed) return;
+            try { Thread.sleep(1000); }
+            catch (InterruptedException e) { return; }
+        }
+    }
+
+    private void receive(Socket incoming) {
+        try (Socket client = incoming) {
+            if (closed || !client.getInetAddress().isSiteLocalAddress()) return;
+            String key = prefs.getString("key", "");
+            Protocol.receive(client, key, (kind, level, data) -> {
+                if (kind == 3) return !closed && key.equals(prefs.getString("key", ""))
+                        && Upgrade.stage(this, data);
+                String project = kind == 4 ? new String(data, java.nio.charset.StandardCharsets.UTF_8) : "";
+                FutureTask<Boolean> task = new FutureTask<>(() -> !closed &&
+                        key.equals(prefs.getString("key", "")) && deliver(kind, level, project));
+                main.post(task);
+                try { return task.get(3, TimeUnit.SECONDS); }
+                finally { task.cancel(false); }
             });
+        } catch (Exception ignored) {
+            // Invalid or incomplete clients do not produce notifications.
         }
     }
 
@@ -140,6 +195,7 @@ public final class ReceiverService extends Service {
     }
 
     private boolean deliver(int kind, int level, String project) {
+        pairStatus = "";
         String time = DateFormat.getTimeInstance().format(new Date());
         if (kind == 0) {
             prefs.edit().putString("last", time + "   已验证电脑").apply();
@@ -196,9 +252,11 @@ public final class ReceiverService extends Service {
 
     @Override public void onDestroy() {
         closed = true;
-        main.removeCallbacks(checkNetwork);
+        enabled = false;
+        if (worker != null) worker.interrupt();
+        if (discovery != null) discovery.close();
         try { if (server != null) server.close(); } catch (Exception ignored) {}
-        listening = "";
+        listening = error = pairStatus = "";
         mute();
         stopForeground(STOP_FOREGROUND_REMOVE);
         super.onDestroy();

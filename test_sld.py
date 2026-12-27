@@ -1,5 +1,6 @@
 import json
 import os
+import socket
 import subprocess
 import sqlite3
 from datetime import datetime, timezone
@@ -72,8 +73,38 @@ class SLDTest(unittest.TestCase):
                     r"D:\Download\Tool\UnityHub\Editor\6000.3.27f2\Editor\Data\PlaybackEngines\AndroidPlayer\OpenJDK")/"bin"
         if not (java/"javac.exe").exists():
             self.skipTest("Set JAVA_HOME to run the Java protocol test")
-        subprocess.run([java/"javac.exe", "-d", sld.HOME, "android/src/Protocol.java",
+        subprocess.run([java/"javac.exe", "-d", sld.HOME, "android/src/Protocol.java", "android/src/Discovery.java",
                         "android/test/Loopback.java"], check=True)
+        for args in [[], ["pairing"]]:
+            with subprocess.Popen([java/"java.exe", "-cp", sld.HOME, "app.sld.local.Loopback",
+                                   "udp", *args], stdout=subprocess.PIPE, text=True) as udp:
+                port = int(udp.stdout.readline())
+                ip = "127.0.0.1"
+                def discover(key=None):
+                    return sld.find_phones(key, timeout=0.25, destination=ip)
+                try:
+                    with patch.object(sld, "DISCOVERY_PORT", port), patch.object(sld, "local_ip", return_value=ip):
+                        self.assertEqual(discover(), [ip] if args else [])
+                        self.assertEqual(discover("a"*32), [])
+                        self.assertEqual(discover(self.device["code"]), [ip])
+                finally:
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as end:
+                        end.sendto(b"!", (ip, port))
+                self.assertEqual(udp.wait(timeout=4), 0)
+        for args in [[], ["reject"]]:
+            with subprocess.Popen([java/"java.exe", "-cp", sld.HOME, "app.sld.local.Loopback",
+                                   "v6", *args], stdout=subprocess.PIPE, text=True) as tls:
+                checks = []
+                with patch.object(sld, "PORT", int(tls.stdout.readline())-1), patch.object(
+                        sld, "local_ip", return_value="127.0.0.1"):
+                    if args:
+                        with self.assertRaisesRegex(ConnectionError, "取消"):
+                            pairing.request("127.0.0.1",checks.append)
+                    else:
+                        device = pairing.request("127.0.0.1",checks.append)
+                        self.assertEqual(device["code"],self.device["code"])
+                    self.assertEqual(checks,[tls.stdout.readline().strip()])
+                self.assertEqual(tls.wait(timeout=5),0)
         store = sld.HOME/"test.p12"
         subprocess.run([java/"keytool.exe","-genkeypair","-alias","test","-keyalg","EC",
                         "-keystore",store,"-storepass","only-for-testing","-dname","CN=localhost"],
@@ -266,8 +297,9 @@ class SLDTest(unittest.TestCase):
         sld.handle(events[0])
         send.assert_called_once_with(self.device, 4, 2, project="一")
 
+    @patch("sld.find_phones", return_value=[])
     @patch("watch.run")
-    def test_pair_buttons_never_confuse_saved_and_quick(self, watcher):
+    def test_pair_buttons_never_confuse_saved_and_quick(self, watcher, search):
         import desktop
         window = desktop.tk.Tk()
         window.withdraw()
@@ -277,6 +309,9 @@ class SLDTest(unittest.TestCase):
             app.pair()
             dialog = next(w for w in window.winfo_children() if isinstance(w, desktop.tk.Toplevel))
             entries = [x for x in dialog.winfo_children() if isinstance(x,desktop.ttk.Entry)]
+            app.results.get(timeout=3)()
+            self.assertEqual(entries[0].get(), "")
+            entries[0].insert(0, self.device["host"])
             self.assertEqual(entries[1].get(), "")
             entries[1].insert(0, "a"*32)
             with patch("pairing.request",return_value=self.device) as quick, patch("sld.publish") as check:

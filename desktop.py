@@ -10,6 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 import sld
 import pairing
 import watch
+from entry_fields import PairEntry
 
 
 INK, MUTED, BLUE, BG = "#19253c", "#59677e", "#3055ce", "#f0f3f9"
@@ -31,7 +32,7 @@ def button(parent, text, action, primary=False):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("Sleep Like DaVinci   /   0.5.1")
+        root.title("Sleep Like DaVinci   /   " + sld.VERSION)
         icon = sld.Path(__file__).parent / "sld.ico"
         if icon.is_file():
             root.iconbitmap(str(icon))
@@ -109,6 +110,10 @@ class App:
 
     def on_watch(self, state, text):
         def show():
+            if state in ("notice", "device"):
+                self.device_status()
+            if state == "device":
+                return
             if state == "notice":
                 self.info.config(text="自动通知  " + text, fg="#b13728" if "失败" in text else BLUE)
             else:
@@ -135,78 +140,151 @@ class App:
 
     def device_status(self):
         device = sld.phone()
-        self.device.config(text="已配对   " + device["host"] if device else "请在手机上开启接收，然后配对")
+        self.device.config(text="上次验证   " + device["host"] if device else "请在手机上开启接收，然后配对")
 
     def pair(self):
-        win = tk.Toplevel(self.root, bg="white", padx=24, pady=20)
+        win = tk.Toplevel(self.root, bg="white", padx=24, pady=18)
         win.title("配对 Android 手机")
         win.transient(self.root)
         win.grab_set()
-        label(win, "手机开启接收，点「快速配对」", 12, INK, True).pack(anchor="w")
-        label(win, "填好地址，点击「发起快速配对」，再在手机核对校验码。", 10, MUTED).pack(anchor="w")
-        device = sld.phone() or {"host": "", "code": ""}
-        fields = []
-        for title, key in [("手机 IPv4 地址", "host"), ("备用长码（仅用于手动配对）", "code")]:
-            label(win, title, 9, MUTED).pack(anchor="w", pady=(12, 4))
-            entry = ttk.Entry(win, width=44, font=("Consolas", 12))
-            if key == "host":
-                entry.insert(0, device[key])
-            else:
-                entry.config(show="*")
-            entry.pack(fill="x")
-            fields.append(entry)
-        note = label(win, "地址变更时可仅更新地址。", 9, MUTED)
-        note.pack(anchor="w", pady=10)
+        device = sld.phone()
+        label(win, "连接同一局域网的手机", 13, INK, True).pack(anchor="w")
+        label(win, "手机先开启接收。首次连接时，再点手机「快速配对」。", 10, MUTED).pack(anchor="w")
+        address = tk.Frame(win, bg="white")
+        address.pack(fill="x", pady=(14, 4))
+        label(address, "手机 IPv4 地址", 10, INK, True).pack(side="left")
+        search = button(address, "自动查找", lambda: locate())
+        search.pack(side="right")
+        def report(text):
+            note.config(text=text or hint, fg="#b13728" if text else MUTED, font=(FONT, 10))
+
+        host = PairEntry(win, "host", report, width=43, font=("Consolas", 13))
+        host.pack(fill="x")
+        label(win, "自动补点，较短的地址段可按空格或 . 分隔。", 9, MUTED).pack(anchor="w")
+        code_row = tk.Frame(win, bg="white")
+        code_row.pack(fill="x", pady=(12, 4))
+        label(code_row, "备用长码 · 仅手动配对时填写", 10, INK, True).pack(side="left")
+        code = PairEntry(win, "code", report, width=43, font=("Consolas", 13))
+        def visibility():
+            hidden = bool(code.cget("show"))
+            code.config(show="" if hidden else "*")
+            hide.config(text="隐藏" if hidden else "显示")
+        hide = button(code_row, "隐藏", visibility)
+        hide.pack(side="right")
+        code.pack(fill="x")
+        label(win, "32 位，自动大写并每四位分组。可粘贴手机复制的长码。", 9, MUTED).pack(anchor="w")
+        hint = "只换了 IP？填新地址后点「保留原配对，仅更新地址」。" if device else "核对两端校验码，一致才在手机上确认。"
+        note = label(win, hint, 10, MUTED, wraplength=max(400,host.winfo_reqwidth()), justify="left", anchor="w", height=2)
+        note.pack(anchor="w", fill="x", pady=10)
+        checking = False
+        generation = 0
+
+        def locate():
+            nonlocal generation
+            generation += 1
+            ticket = generation
+            draft = host.get() if host.edited else ""
+            host.edited = False
+            search.config(state="disabled")
+            note.config(text="正在查找手机…  也可以直接输入手机上显示的 IP。", fg=MUTED)
+            def found(public, known):
+                if not win.winfo_exists() or ticket != generation:
+                    return
+                search.config(state="normal")
+                if checking or host.edited:
+                    return
+                matches = public or known
+                if len(matches) == 1:
+                    host.set_hint(matches[0])
+                    message = ("已找到正在配对的手机，请核对 IP 后发起快速配对。" if public
+                               else "已找到原手机。只换地址时点「保留原配对，仅更新地址」。")
+                elif matches:
+                    host.set_hint(draft)
+                    host.edited = bool(draft)
+                    message = "有多部手机正在等待，请手动输入目标手机的 IP。"
+                else:
+                    host.set_hint(draft)
+                    host.edited = bool(draft)
+                    message = "未找到手机。可手填当前 IP，或在手机点「快速配对」后重新查找。"
+                note.config(text=message, fg=MUTED)
+            def work():
+                public, known = [], []
+                try:
+                    public = sld.find_phones()
+                    if not public and device:
+                        known = sld.find_phones(device["code"])
+                except OSError:
+                    pass
+                self.results.put(lambda: found(public, known))
+            threading.Thread(target=work, daemon=True).start()
+
         def confirm(mode="quick"):
-            try:
-                host = sld.local_ip(fields[0].get())
-                raw = device["code"] if mode == "saved" else fields[1].get().strip()
-                saved = None if mode == "quick" else sld.pairing(host, raw)
-            except ValueError as exc:
-                note.config(text=str(exc))
+            nonlocal checking, generation
+            if checking:
                 return
-            note.config(text="正在验证手机…", fg=MUTED)
+            try:
+                ip = sld.local_ip(host.get())
+                saved = None if mode == "quick" else sld.pairing(ip, device["code"] if mode == "saved" else code.get())
+            except ValueError as exc:
+                report(str(exc))
+                return
+            generation += 1
+            checking = True
+            note.config(text=f"正在连接 {ip}…", fg=MUTED, font=(FONT, 10))
             def show_check(value):
                 if win.winfo_exists():
-                    note.config(text=f"核对  {value[:4]}  {value[4:]}    一致才在手机上确认", font=(FONT, 12, "bold"), fg=BLUE)
-            for action in actions:
-                action.config(state="disabled")
+                    note.config(text=f"核对  {value[:4]}  {value[4:]}    一致才在手机上确认",
+                                font=(FONT, 12, "bold"), fg=BLUE)
+            for control in controls:
+                control.config(state="disabled")
             def verify():
-                new = None
+                new = saved
                 try:
-                    new = saved or pairing.request(host, lambda code: self.results.put(lambda: show_check(code)))
+                    if new is None:
+                        new = pairing.request(ip, lambda value: self.results.put(lambda: show_check(value)))
                     sld.publish(new, 2, 0)
                     result = ""
                 except Exception as exc:
                     result = self.error(exc)
-                    if not saved and not new:
+                    if new is None:
                         if isinstance(exc, ssl.SSLError):
-                            result = "安全握手失败，请升级手机端或使用备用长码。"
+                            result = "安全握手失败。请确认两端已升级、系统时间正确，或使用备用长码。"
                         elif isinstance(exc, TimeoutError):
-                            result = "手机配对超时，请重新开启快速配对并核对地址。"
-                        elif type(exc) is ConnectionError and "中断" in str(exc):
-                            result = "手机已取消或连接中断，请重新发起配对。"
+                            result = "已连接，握手未完成。请保持手机停留在配对页面并重试。"
+                    elif isinstance(exc, ConnectionError) and "中断" in str(exc):
+                        result = "配对信息不匹配，请核对备用长码或重新快速配对。"
                 self.results.put(lambda: finish(result, new))
             threading.Thread(target=verify, daemon=True).start()
+
         def finish(result, new):
+            nonlocal checking
             if not win.winfo_exists():
                 return
-            for action in actions:
-                action.config(state="normal")
+            checking = False
+            for control in controls:
+                control.config(state="normal")
             if result:
-                note.config(text=result, fg="#bf4130")
+                report(result)
                 return
-            sld.save(sld.HOME / "phone.json", new)
+            try:
+                sld.save(sld.HOME / "phone.json", new)
+            except OSError:
+                report("手机验证成功，但无法保存配置。请检查 .sld 目录写入权限。")
+                return
             self.device_status()
-            self.info.config(text="配对成功，点击试听检查手机铃声。")
+            self.info.config(text="配对成功，点击试听检查手机铃声。", fg=BLUE)
             win.destroy()
-        actions = [button(win, "发起快速配对", confirm, True),
-                   button(win, "使用备用长码", lambda: confirm("manual"))]
-        if device["code"]:
+
+        actions = [button(win, "发起快速配对", confirm, True)]
+        if device:
             actions.append(button(win, "保留原配对，仅更新地址", lambda: confirm("saved")))
+        actions.append(button(win, "使用备用长码", lambda: confirm("manual")))
+        controls = [*actions, host, code, hide, search]
         for action in actions:
-            action.pack(fill="x",pady=3)
-        fields[0].focus_set()
+            action.pack(fill="x", pady=3)
+        host.focus_set()
+        win.bind("<Escape>", lambda event: win.destroy())
+        locate()
 
     @staticmethod
     def error(exc):
@@ -344,7 +422,7 @@ class App:
             try:
                 if apk:
                     sld.publish(sld.phone(), 2, 3, apk.read_bytes())
-                    result = "已发送。请在手机的「应用更新」中查看版本和安装状态。"
+                    result = "已发送。如有新版本，请点手机右上角更新图标并确认安装。"
                 else:
                     sld.publish(sld.phone(), level)
                     result = "手机已收到紧急试听，请确认声音和振动。"
@@ -357,6 +435,7 @@ class App:
         threading.Thread(target=send, daemon=True).start()
 
     def test_done(self, result, failed):
+        self.device_status()
         self.busy = False
         self.trial.config(state="normal")
         self.upgrade.config(state="normal")
