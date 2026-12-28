@@ -126,13 +126,23 @@ public final class CompanionChecks {
                 && history.endsWith("Task 34\tSilent"));
         Reception.Peer peer = new Reception.Peer();
         require(peer.current("a",0).isEmpty());
-        peer.record("a","desktop",5);
-        require(peer.current("a",5000).equals("desktop"));
+        InetAddress local = InetAddress.getByName("192.168.0.2"), desktop = InetAddress.getByName("192.168.1.4");
+        require(local.equals(Reception.parseIPv4(" 192.168.0.2 ")));
+        for (String invalid : new String[]{"", "localhost", "1.2.3.", "1.2.3.256", "1.2.03.4", "::1"})
+            require(Reception.parseIPv4(invalid)==null);
+        String ip = local.getHostAddress();
+        peer.record(local,desktop,24,5);
+        require(peer.current(ip,5000).equals("192.168.1.4"));
+        require(peer.subnet(ip,5000).equals("跨网段"));
         require(peer.current("b",6000).isEmpty());
-        require(peer.current("a",15006).isEmpty());
-        peer.record("b","other",16000);
+        require(peer.current(ip,15006).isEmpty());
+        require(peer.subnet(ip,15006).equals("网段待验证"));
+        peer.record(local,desktop,23,16000);
+        require(peer.subnet(ip,16001).equals("同网段"));
+        peer.record(local,desktop,0,16002);
+        require(peer.subnet(ip,16003).equals("网段未知"));
         peer.clear();
-        require(peer.current("b",16001).isEmpty());
+        require(peer.current(ip,16004).isEmpty());
         updates();
         prompts();
         if (args.length > 0 && args[0].equals("public")) {

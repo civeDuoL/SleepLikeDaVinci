@@ -24,14 +24,38 @@ enum Reception {
         return connected ? READY : WAITING;
     }
 
+    /** Numeric input only. Never resolve host names or send a probe for a manual check. */
+    static java.net.InetAddress parseIPv4(String value) {
+        String[] parts = value.trim().split("\\.",-1);
+        if (parts.length != 4) return null;
+        byte[] addr = new byte[4];
+        for (int i=0;i<4;i++) {
+            if (!parts[i].matches("0|[1-9][0-9]{0,2}")) return null;
+            int n = Integer.parseInt(parts[i]);
+            if (n>255) return null;
+            addr[i] = (byte)n;
+        }
+        try { return java.net.InetAddress.getByAddress(addr); }
+        catch (java.net.UnknownHostException invalid) { return null; }
+    }
+
     /** Only authenticated desktop heartbeat probes refresh this volatile indicator. */
     static final class Peer {
         private String local = "", remote = "";
+        private int prefix;
+        private boolean same;
         private long seen;
-        synchronized void record(String local, String remote, long now) {
-            this.local = local;
-            this.remote = remote;
+        synchronized void record(java.net.InetAddress local, java.net.InetAddress remote, int prefix, long now) {
+            this.local = local.getHostAddress();
+            this.remote = remote.getHostAddress();
+            this.prefix = prefix;
+            same = Discovery.sameSubnet(local,remote,prefix);
             seen = now;
+        }
+        synchronized String subnet(String ip, long now) {
+            if (current(ip,now).isEmpty()) return "网段待验证";
+            if (prefix < 1 || prefix > 32) return "网段未知";
+            return same ? "同网段" : "跨网段";
         }
         synchronized String current(String ip, long now) {
             return !ip.isEmpty() && local.equals(ip) && now >= seen && now-seen <= 15000 ? remote : "";

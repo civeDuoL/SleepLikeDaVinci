@@ -25,7 +25,9 @@ FROZEN = getattr(sys, "frozen", False)
 ORIGIN = Path(sys.executable) if FROZEN else Path(__file__)
 SCRIPT = HOME / ("sld-hook.exe" if FROZEN else "sld.py")
 LEVELS = {2: "静默", 3: "普通", 4: "高", 5: "紧急"}
-VERSION = "0.9.0"
+VERSION = "0.9.1"
+RETRY_WINDOW = 90
+MAX_RETRIES = 3
 PORT = 47861
 DISCOVERY_PORT = PORT + 2
 LAN = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
@@ -429,6 +431,21 @@ def reception(device):
         return "offline"
 
 
+class NotSent(ConnectionError):
+    """No notification command has been written to this connection."""
+
+
+def network_reason(error):
+    if isinstance(error, TimeoutError):
+        return "连接超时"
+    if isinstance(error, ConnectionRefusedError):
+        return "手机拒绝连接，请检查接收开关"
+    if isinstance(error, ConnectionError):
+        return "连接中断"
+    code = getattr(error, "winerror", None) or error.errno
+    return f"网络不可达（{code}）" if code else "无法连接手机"
+
+
 def publish(device, level, kind=1, apk=None, *, project=""):
     # kind 0 = connection check, 1 = test, 2 = Codex Stop, 3 = APK transfer
     if not device:
@@ -436,8 +453,19 @@ def publish(device, level, kind=1, apk=None, *, project=""):
     if level not in LEVELS or kind not in (0, 1, 2, 3):
         raise ValueError("通知参数无效")
     key = bytes.fromhex(device["code"])
-    with connect_phone(device, retry=kind in (2, 3), recover=kind != 0) as conn:
-        challenge = read_exact(conn, 20)
+    try:
+        connection = connect_phone(device, retry=kind in (2, 3), recover=kind != 0)
+    except OSError as exc:
+        if kind != 2:
+            raise
+        raise NotSent(network_reason(exc)) from exc
+    with connection as conn:
+        try:
+            challenge = read_exact(conn, 20)
+        except OSError as exc:
+            if kind != 2:
+                raise
+            raise NotSent("等待手机握手时" + network_reason(exc)) from exc
         if challenge[:4] != b"SLD2":
             raise ConnectionError("手机协议版本不匹配")
         # 0.4 phones advertise name support. Older receivers keep the generic notification.
@@ -474,6 +502,8 @@ def claim(turn):
         return True
     with closing(sqlite3.connect(HOME / "deliveries.sqlite", timeout=2)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS seen (digest TEXT PRIMARY KEY, stamp INTEGER)")
+        db.execute("CREATE TABLE IF NOT EXISTS retryable (digest TEXT PRIMARY KEY, binding TEXT, failed REAL, attempt INTEGER)")
+        db.execute("DELETE FROM retryable WHERE failed < ?", (time.time()-120,))
         db.execute("DELETE FROM seen WHERE stamp < ?", (time.time()-86400,))
         digest = hashlib.sha256(turn.encode()).hexdigest()
         return db.execute("INSERT OR IGNORE INTO seen VALUES (?,?)", (digest, int(time.time()))).rowcount == 1
@@ -496,26 +526,95 @@ def delivery_receipt(turn, *, record=False):
         return False
 
 
+def retry_binding(device, name):
+    return hmac.digest(bytes.fromhex(device["code"]), b"retry:"+name.encode(), "sha256").hex()
+
+
+def defer(turn, device, name, attempt):
+    digest = hashlib.sha256(turn.encode()).hexdigest()
+    with closing(sqlite3.connect(HOME/"deliveries.sqlite", timeout=1)) as db, db:
+        db.execute("INSERT OR REPLACE INTO retryable VALUES(?,?,?,?)",
+                   (digest, retry_binding(device, name), time.time(), attempt))
+
+
+def retry(event, confirmed):
+    """Only a live watcher may retry, after a newer, successful silent check.
+
+    Keep 'seen' intact. Deleting a single retry ticket atomically prevents a
+    second window or a late hook from dispatching the same alert again.
+    """
+    turn = event["turn_id"]
+    age = time.time() - event["completed_at"]
+    expired = not 0 <= age < RETRY_WINDOW
+    if (not confirmed and not expired) or not (HOME/"deliveries.sqlite").exists():
+        return
+    digest = hashlib.sha256(turn.encode()).hexdigest()
+    with closing(sqlite3.connect(HOME/"deliveries.sqlite", timeout=1)) as db, db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retryable'").fetchone():
+            return
+        row = db.execute("SELECT binding,failed,attempt FROM retryable WHERE digest=?", (digest,)).fetchone()
+        if not row:
+            return
+        binding, failed, attempt = row
+        if not expired and not failed < confirmed <= time.time():
+            return
+        if not db.execute("DELETE FROM retryable WHERE digest=? AND failed=? AND attempt=?",
+                          (digest,failed,attempt)).rowcount:
+            return
+    level, name = destination(event)
+    device = phone()
+    if not level or not device or not hmac.compare_digest(binding, retry_binding(device, name)):
+        result = "提醒已取消 · 配对或项目设置已变化"
+    elif expired or time.time()-event["completed_at"] >= RETRY_WINDOW:
+        result = f"{name} · 发送失败 · 90 秒内未恢复连接，已停止补发"
+    else:
+        return deliver(event, device, level, name, attempt)
+    log(result)
+    return result
+
+
+def destination(event):
+    cfg = settings()
+    owners = thread_owners()
+    sync(cfg, persist=False, owners=owners)
+    return route(cfg, event.get("cwd") or "", thread=event.get("session_id") or event.get("thread_id"),
+                 owners=owners)
+
+
 def handle(event):
     thread = event.get("session_id") or event.get("thread_id")
     cwd = event.get("cwd") or ""
     if (event.get("hook_event_name") != "Stop" or event.get("agent_id")
             or not (cwd or thread) or not SETTINGS.exists()):
         return
-    cfg = settings()
-    owners = thread_owners()
-    sync(cfg, persist=False, owners=owners)
-    level, name = route(cfg, cwd, thread=thread, owners=owners)
+    level, name = destination(event)
     if not level or not claim(event.get("turn_id")):
         return
     try:
-        version = publish(phone(), level, 2, project=name)
+        device = phone()
+    except (OSError, ValueError, TypeError):
+        result = f"{name} · 发送失败 · 请检查手机配对设置"
+        log(result)
+        return result
+    return deliver(event, device, level, name)
+
+
+def deliver(event, device, level, name, attempt=0):
+    try:
+        version = publish(device, level, 2, project=name)
         delivery_receipt(event.get("turn_id"), record=True)
-        result = f"{name} · 手机已接收 · {LEVELS[level]}"
+        status = "补发成功，手机已接收" if attempt else "手机已接收"
+        result = f"{name} · {status} · {LEVELS[level]}"
         if version == 2:
             result += "（旧版手机不显示项目名）"
+    except NotSent as exc:
+        result = f"{name} · 发送失败 · {exc}"
+        if (event.get("turn_id") and attempt < MAX_RETRIES and device
+                and time.time()-event.get("completed_at",time.time()) < RETRY_WINDOW):
+            defer(event["turn_id"], device, name, attempt+1)
+            result += " · 电脑端运行中可在 90 秒内恢复后补发"
     except (OSError, ValueError) as exc:
-        reason = str(exc) if type(exc) in (ConnectionError, ValueError) else "检查手机接收开关和网络"
+        reason = str(exc) if type(exc) in (ConnectionError, ValueError) else "未收到回执，送达情况未知"
         result = f"{name} · 发送失败 · {reason}"
     log(result)
     return result

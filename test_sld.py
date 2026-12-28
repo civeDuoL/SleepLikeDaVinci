@@ -10,7 +10,7 @@ import watch
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import sld
 import pairing
@@ -68,6 +68,86 @@ class SLDTest(unittest.TestCase):
         connect.side_effect = [TimeoutError(), connection]
         self.assertIs(sld.connect_phone(self.device, retry=True), connection)
         self.assertEqual(connect.call_count, 2)
+
+    def event(self, turn="first"):
+        return dict(hook_event_name="Stop", session_id="demo", cwd="D:/dev",
+                    turn_id=turn, completed_at=time.time())
+
+    def test_timeout_then_verified_recovery_once(self):
+        event = self.event()
+        with patch("sld.connect_phone",side_effect=TimeoutError()):
+            self.assertIn("连接超时", sld.handle(event))
+        self.assertFalse(sld.delivery_receipt("first"))
+        with patch("sld.publish",return_value=4) as send:
+            self.assertIsNone(sld.handle(event))
+            self.assertIsNone(sld.retry(event, event["completed_at"]))
+            self.assertIsNone(sld.retry(event, 0))
+            send.assert_not_called()
+            moved = self.device | {"host":"192.168.0.35"}
+            sld.save(sld.HOME/"phone.json",moved)
+            self.assertIn("补发成功",sld.retry(event,time.time()))
+            self.assertIsNone(sld.retry(event,time.time()))
+            self.assertIsNone(sld.handle(event))
+            send.assert_called_once_with(moved,4,2,project="一")
+            self.assertTrue(sld.delivery_receipt("first"))
+
+    def test_expiry_disabled_or_new_pairing_cancel_retry(self):
+        with patch("sld.connect_phone",side_effect=TimeoutError()):
+            events = [self.event(str(i)) for i in range(3)]
+            for event in events:
+                sld.handle(event)
+        with patch("sld.publish") as send:
+            expired = events[0] | {"completed_at":time.time()-91}
+            self.assertIn("停止补发",sld.retry(expired,0))
+            self.cfg["projects"]["a"]["enabled"] = False
+            sld.save(sld.SETTINGS,self.cfg)
+            self.assertIn("取消",sld.retry(events[1],time.time()))
+            self.cfg["projects"]["a"]["enabled"] = True
+            sld.save(sld.SETTINGS,self.cfg)
+            sld.save(sld.HOME/"phone.json",self.device | {"code":"f"*32})
+            self.assertIn("取消",sld.retry(events[2],time.time()))
+            for event in events:
+                self.assertIsNone(sld.retry(event,time.time()))
+            send.assert_not_called()
+
+    def test_no_retry_if_command_might_have_arrived(self):
+        for i, error in enumerate([TimeoutError(), ConnectionResetError()]):
+            event = self.event(str(i))
+            with patch("sld.connect_phone") as connect:
+                conn = connect.return_value.__enter__.return_value
+                conn.recv.side_effect = [b"SLD2"+bytes(16),error]
+                self.assertIn("送达情况未知",sld.handle(event))
+                self.assertIsNone(sld.retry(event,time.time()))
+                conn.sendall.assert_called_once()
+                self.assertFalse(sld.delivery_receipt(str(i)))
+
+    def test_retry_budget_and_no_command_before_handshake(self):
+        event = self.event()
+        with patch("sld.connect_phone") as connect:
+            conn = connect.return_value.__enter__.return_value
+            conn.recv.side_effect = TimeoutError()
+            self.assertIn("握手",sld.handle(event))
+            for _ in range(5):
+                sld.retry(event,time.time())
+            self.assertEqual(connect.call_count,1+sld.MAX_RETRIES)
+            conn.sendall.assert_not_called()
+
+    def test_watch_recovery_reports_only_real_receipt(self):
+        event = self.event()
+        monitor = watch.PhoneMonitor()
+        stop = MagicMock()
+        stop.is_set.return_value = False
+        events = []
+        def advance(seconds):
+            monitor.confirmed = time.time()
+            if "completion" in events or stop.wait.call_count >= 3:
+                stop.is_set.return_value = True
+        stop.wait.side_effect = advance
+        with patch("watch.threading.Thread"), patch("watch.Watcher.poll",side_effect=[[event],[],[]]), \
+                patch("sld.publish",side_effect=[sld.NotSent("连接超时"),4]) as send:
+            watch.run(stop,lambda state,text:events.append(state),monitor)
+        self.assertEqual(events,["active","notice","notice","completion"])
+        self.assertEqual(send.call_count,2)
 
     def compile_receiver(self):
         java = Path(os.environ.get("JAVA_HOME") or

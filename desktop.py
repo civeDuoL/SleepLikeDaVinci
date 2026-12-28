@@ -174,8 +174,13 @@ class App:
         self.upgrade.pack(side="right", padx=8)
         self.pair_button = button(self.phone, "配对手机", self.pair)
         self.pair_button.pack(side="right")
-        self.phone_title = label(self.phone, "", 11, MUTED, True, padx=8, pady=3)
-        self.phone_title.pack(anchor="w", pady=(0,4))
+        indicators = tk.Frame(self.phone,bg="white")
+        indicators.pack(anchor="w",pady=(0,4))
+        self.phone_title = label(indicators, "", 11, MUTED, True, padx=8, pady=3)
+        self.phone_title.pack(side="left")
+        self.network = label(indicators,"",10,MUTED,True,padx=6,pady=3,cursor="hand2")
+        self.network.pack(side="left",padx=(6,0))
+        self.network.bind("<Button-1>",lambda e: self.network_details())
         self.device = label(self.phone, "", 13, INK, True, padx=0)
         self.device.pack(anchor="w")
         self.local_address = label(self.phone, "", 10, MUTED, padx=0)
@@ -374,6 +379,13 @@ class App:
         separate()
         bottom = section("测试手机铃声","使用手机闹钟音量，最多响 30 秒。可在手机上停止。")
         button(bottom,"测试响铃",lambda: (win.destroy(),self.test(5))).pack(side="left")
+        def last_delivery():
+            try:
+                detail = (sld.HOME/"last.txt").read_text(encoding="utf8")
+            except (OSError, UnicodeError):
+                detail = "尚无发送记录。"
+            messagebox.showinfo("最近一次任务提醒", detail, parent=win)
+        button(bottom,"上次投递",last_delivery).pack(side="left",padx=8)
         button(bottom,"完成",win.destroy,True).pack(side="right")
         self.center(win)
 
@@ -541,8 +553,25 @@ class App:
         caption = "手机 IP" if linked else "上次配对 IP"
         self.device.config(text=f"{caption}   {device['host']}" if device else "等待配对",
                            fg=INK if linked else MUTED)
-        local = watch.local_address(device["host"]) if linked else ""
+        local = watch.local_address(device["host"]) if device else ""
         self.local_address.config(text=f"电脑 IP   {local}" if local else "电脑 IP   —")
+        same = watch.subnet(device["host"],local) if device else None
+        caption = {True:"同网段",False:"跨网段",None:"网段未知"}[same]
+        if not linked:
+            caption = "上次 IP · "+caption if device and same is not None else "网段待验证"
+        self.network.config(text=caption,fg={True:OK,False:"#924908",None:MUTED}[same],
+                            bg={True:"#e0f6ed",False:"#fff0d9",None:BG}[same])
+        self.network_info = (device["host"] if device else "", local, linked)
+
+    def network_details(self):
+        host, local, linked = self.network_info
+        mask = watch.interface_mask(local)
+        message = (f"电脑 IP    {local or '—'}\n子网掩码    {mask or '—'}\n"
+                   f"{'手机' if linked else '上次配对'} IP    {host or '—'}\n\n"
+                   "按电脑连接手机所用网卡的掩码判断。\n"
+                   "跨网段时自动查找可能失效，可以手填手机 IP。\n"
+                   "请点「测试连接」确认实际能否送达手机。")
+        messagebox.showinfo("网段检查", message, parent=self.root)
 
     def pair(self):
         if self.busy:
@@ -563,6 +592,23 @@ class App:
         host = win.address = IPv4Entry(win, report)
         host.pack(fill="x")
         label(win, "←  →  切换地址段，也可粘贴完整地址。", 9, MUTED).pack(anchor="w")
+        hint = win.subnet_hint = label(win, "", 9, MUTED)
+        hint.pack(anchor="w")
+        def check_subnet(*args):
+            try:
+                ip = sld.local_ip(".".join(var.get() for var in host.variables))
+            except ValueError:
+                hint.config(text="填完手机 IP 后会自动检查网段。",fg=MUTED)
+                return
+            same = watch.subnet(ip,watch.local_address(ip))
+            hint.config(text={True:"同网段 · 可继续配对",False:"跨网段 · 自动查找可能不可用，仍可直接配对",
+                              None:"网段未知 · 请核对手机 IP"}[same],
+                        fg={True:OK,False:"#924908",None:MUTED}[same])
+        host.variables = [tk.StringVar(win) for _ in host.parts]
+        for part,var in zip(host.parts,host.variables):
+            part.config(textvariable=var)
+            var.trace_add("write",check_subnet)
+        check_subnet()
         code_row = tk.Frame(win, bg="white")
         code_row.pack(fill="x", pady=(12, 4))
         label(code_row, "备用长码 · 仅手动配对时填写", 10, INK, True).pack(side="left")

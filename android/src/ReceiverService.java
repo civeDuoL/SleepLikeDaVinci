@@ -42,7 +42,7 @@ public final class ReceiverService extends Service {
     private NotificationManager notifications;
     private SharedPreferences prefs;
 
-    private static final class Link {
+    static final class Link {
         final Network wifi;
         final InetAddress address;
         final int prefix;
@@ -58,7 +58,7 @@ public final class ReceiverService extends Service {
         return link == null ? null : link.address;
     }
 
-    private static Link wifiLink(Context context) {
+    static Link wifiLink(Context context) {
         ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
         for (Network network : cm.getAllNetworks()) {
             NetworkCapabilities caps = cm.getNetworkCapabilities(network);
@@ -177,7 +177,7 @@ public final class ReceiverService extends Service {
                                 check = SystemClock.elapsedRealtime() + 3000;
                             }
                             try {
-                                receive(listener.accept());
+                                receive(listener.accept(), link.prefix);
                             } catch (SocketTimeoutException ignored) {
                                 // Recheck the network even when no client connects.
                             }
@@ -200,15 +200,14 @@ public final class ReceiverService extends Service {
         }
     }
 
-    private void receive(Socket incoming) {
+    private void receive(Socket incoming, int prefix) {
         try (Socket client = incoming) {
             if (closed || !client.getInetAddress().isSiteLocalAddress()) return;
             String key = prefs.getString("key", "");
             Protocol.receive(client, key, (kind, level, data) -> {
                 if (kind == 6) {
                     if (closed || !enabled || !key.equals(prefs.getString("key", ""))) return false;
-                    PEER.record(client.getLocalAddress().getHostAddress(),
-                            client.getInetAddress().getHostAddress(), SystemClock.elapsedRealtime());
+                    PEER.record(client.getLocalAddress(),client.getInetAddress(),prefix,SystemClock.elapsedRealtime());
                     return notifications.areNotificationsEnabled();
                 }
                 if (kind == 3) return !closed && key.equals(prefs.getString("key", ""))

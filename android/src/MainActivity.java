@@ -16,7 +16,7 @@ public final class MainActivity extends Activity {
             WHITE = 0xffffffff, BLUE = 0xff3457c8;
     private final Handler main = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
-    private TextView status, address, last, badge, latest, heading;
+    private TextView status, address, last, badge, latest, heading, subnet;
     private HistoryView history;
     private LinearLayout top;
     private Reception displayed;
@@ -131,7 +131,17 @@ public final class MainActivity extends Activity {
         badge.setAutoSizeTextTypeUniformWithConfiguration(11,16,1,android.util.TypedValue.COMPLEX_UNIT_DIP);
         badge.setLayoutParams(new LinearLayout.LayoutParams(-1,dp(23)));
         space(top);
-        status = text(top,"",compact ? 22 : 27,WHITE);
+        LinearLayout stateRow = new LinearLayout(this);
+        stateRow.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(stateRow,-1,dp(compact ? 34 : 42));
+        status = text(stateRow,"",compact ? 22 : 27,WHITE);
+        status.setAutoSizeTextTypeUniformWithConfiguration(14,compact ? 22 : 27,1,android.util.TypedValue.COMPLEX_UNIT_DIP);
+        status.setLayoutParams(new LinearLayout.LayoutParams(0,-1,1));
+        subnet = text(stateRow,"",13,WHITE);
+        subnet.setTypeface(Typeface.DEFAULT_BOLD);
+        subnet.setPadding(dp(8),dp(4),dp(8),dp(4));
+        subnet.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
+        subnet.setOnClickListener(v -> checkSubnet());
         address = text(top,"",20,0xffc1ddff);
         address.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD));
         address.setAutoSizeTextTypeUniformWithConfiguration(13,compact ? 19 : 23,1,android.util.TypedValue.COMPLEX_UNIT_DIP);
@@ -191,6 +201,44 @@ public final class MainActivity extends Activity {
         power.setLayoutParams(control);
         setContentView(page);
     }
+    private void checkSubnet() {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(22),dp(10),dp(22),0);
+        TextView explanation = new TextView(this);
+        explanation.setText("输入电脑端显示的电脑 IP。仅在本机比较网段，不会更改配对。");
+        content.addView(explanation);
+        EditText ip = new EditText(this);
+        ip.setHint("电脑 IPv4 地址");
+        ip.setSingleLine();
+        ip.setKeyListener(android.text.method.DigitsKeyListener.getInstance("0123456789."));
+        ip.setText(ReceiverService.PEER.current(ReceiverService.listening,SystemClock.elapsedRealtime()));
+        content.addView(ip);
+        TextView result = new TextView(this);
+        result.setTextSize(15);
+        content.addView(result);
+        AlertDialog box = new AlertDialog.Builder(this).setTitle("网段检查").setView(content)
+                .setNegativeButton("关闭",null).setPositiveButton("检查",null).show();
+        box.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            java.net.InetAddress computer = Reception.parseIPv4(ip.getText().toString());
+            if (computer == null) {
+                result.setText("请填写完整的电脑 IPv4 地址。");
+                return;
+            }
+            ReceiverService.Link link;
+            try { link = ReceiverService.wifiLink(this); }
+            catch (RuntimeException unavailable) { link = null; }
+            if (link == null || link.prefix < 1 || link.prefix > 32) {
+                result.setText("无法取得网段，请检查手机 Wi-Fi。");
+                return;
+            }
+            boolean same = Discovery.sameSubnet(link.address,computer,link.prefix);
+            result.setText("手机 IP   "+link.address.getHostAddress()+"/"+link.prefix+"\n"
+                    +(same ? "同网段。请在电脑上点「测试连接」确认能否直连。"
+                           : "跨网段。自动查找可能失败，可在电脑手填手机 IP 后测试连接。"));
+        });
+    }
+
     private void powerAction() {
         PowerLink link = ReceiverService.POWER;
         long now = SystemClock.elapsedRealtime();
@@ -355,6 +403,13 @@ public final class MainActivity extends Activity {
             if (running) nextWifiCheck = 0;
             String phoneIp = running ? ip : idleIp;
             String computer = enabled ? ReceiverService.PEER.current(ip,now) : "";
+            String segment = enabled ? ReceiverService.PEER.subnet(ip,now) : "网段待验证";
+            if (!segment.contentEquals(subnet.getText())) {
+                subnet.setText(segment);
+                boolean routed = segment.equals("跨网段");
+                subnet.setTextColor(routed ? 0xff663508 : WHITE);
+                subnet.setBackground(box(routed ? 0xffffdf9e : 0x29000000,10));
+            }
             String connection = !computer.isEmpty() ? "●  电脑已连接    "+computer :
                     state == Reception.READY ? "○  等待电脑连接" : state.detail;
             badge.setTextColor(computer.isEmpty() && state == Reception.READY ? 0xffffdf9e : state.accent);

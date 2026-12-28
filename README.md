@@ -2,7 +2,12 @@
 
 让 Codex 继续工作，你先歇一会儿。Windows 电脑在一轮回复结束后，按项目提醒设置直接通知同一局域网内的 Android 手机。支持显示项目名、振动、闹钟响铃和锁屏通知。
 
-**0.9.0**　[官网下载](https://sleep-like-davinci.pages.dev/) · [Windows x64](https://sleep-like-davinci.pages.dev/downloads/SleepLikeDaVinci-0.9.0.exe) · [Android APK](https://sleep-like-davinci.pages.dev/downloads/SleepLikeDaVinci-0.9.0.apk) · [SHA-256](https://sleep-like-davinci.pages.dev/downloads/SHA256SUMS.txt) · [技术文档](docs/README.md)
+**0.9.1**　[官网下载](https://sleep-like-davinci.pages.dev/) · [Windows x64](https://sleep-like-davinci.pages.dev/downloads/SleepLikeDaVinci-0.9.1.exe) · [Android APK](https://sleep-like-davinci.pages.dev/downloads/SleepLikeDaVinci-0.9.1.apk) · [SHA-256](https://sleep-like-davinci.pages.dev/downloads/SHA256SUMS.txt) · [技术文档](docs/README.md)
+
+## 0.9.1 的变化
+
+- 两端根据本机网卡的实际子网掩码显示网段关系。网段与连接状态分开判断。点击网段标签查看说明。电脑配对时输入手机地址会自动检查，手机也可以手填电脑 IP 离线检查。
+- 短暂断网且确定未发出提醒命令时，保持 Windows 端运行，任务结束后 90 秒内通过无声验证可自动补发，最多 3 次。已发送但回执不明时不会盲目重发。可在「设置 → 上次投递」查看最近结果。
 
 ## 0.9.0 的变化
 
@@ -46,7 +51,7 @@
 - 电脑端列出本地 Codex 项目，近 7 天有活动的优先显示。滚动到底部可以手动展开无更新项目。开关和档位会保留，开启总数包含已折叠的项目。点击名称可查看统计。Codex 项目自动发现，无需导入。可在「补充项目」中[导入自己整理的 ChatGPT 项目名称和更新时间](docs/architecture.md)，仅作展示。
 - 手机开启接收后可以切到后台，在应用内会弹出任务完成提示。若锁屏后收不到，可点「⋮ → 后台运行设置」检查限制。锁屏、悬浮通知、后台运行和声音受系统设置影响。手机关闭接收时无法收取提醒。请保留独立的起床闹钟。
 - 普通最小化保留任务栏图标。通过关闭按钮放入托盘后，点击托盘图标恢复。「设置 → 退出程序后仍提醒」可选，启用后需在 Codex CLI 输入 `/hooks`，核对并信任用户级 Stop 命令后重启 Codex。此前配过的版本请点「更新配置」。[Codex 钩子文档](https://developers.openai.com/codex/hooks/)
-- 手机上收到提醒表示本轮对话已结束，也可能是 Codex 在等待澄清。应用不判断开发任务是否成功，不会补发离线时错过的消息。
+- 手机上收到提醒表示本轮对话已结束，也可能是 Codex 在等待澄清。应用不判断开发任务是否成功。退出后不会重放先前错过的消息。
 
 ## 手机请求关机
 

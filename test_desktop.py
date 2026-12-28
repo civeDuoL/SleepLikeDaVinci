@@ -216,7 +216,34 @@ class DesktopTest(Isolated):
             self.assertIn("192.168.1.123",self.app.local_address["text"])
             self.app.device_status("offline")
             self.assertIn("上次",self.app.device["text"])
-            self.assertNotIn("192.168.1.123",self.app.local_address["text"])
+            self.assertIn("192.168.1.123",self.app.local_address["text"])
+
+    def test_segment_and_reachability_are_independent(self):
+        with patch("watch.local_address",return_value="192.168.1.123"), \
+                patch("watch.interface_mask",return_value="255.255.255.0"):
+            with patch("sld.phone",return_value=self.old | {"host":"192.168.1.65"}):
+                self.app.device_status("offline")
+                self.assertIn("同网段",self.app.network["text"])
+                self.assertIn("离线",self.app.phone_title["text"])
+            with patch("sld.phone",return_value=self.old | {"host":"192.168.2.65"}):
+                self.app.device_status("online")
+                self.assertIn("跨网段",self.app.network["text"])
+                self.assertIn("正常",self.app.phone_title["text"])
+            self.app.pair()
+            self.app.results.get(timeout=3)()
+            win = next(w for w in self.root.winfo_children() if isinstance(w,tk.Toplevel))
+            win.address.insert(0,"192.168.2.65")
+            self.assertIn("跨网段",win.subnet_hint["text"])
+            win.address.insert(0,"192.168.1.65")
+            self.assertIn("同网段",win.subnet_hint["text"])
+
+    def test_network_uses_mask_not_three_octets(self):
+        with patch("watch.interface_mask",return_value="255.255.254.0"):
+            self.assertTrue(watch.subnet("192.168.1.3","192.168.0.9"))
+        with patch("watch.interface_mask",return_value="255.255.255.128"):
+            self.assertFalse(watch.subnet("192.168.1.150","192.168.1.9"))
+        with patch("watch.interface_mask",return_value=None):
+            self.assertIsNone(watch.subnet("192.168.1.150","192.168.1.9"))
 
     def test_timeout_and_replacement(self):
         msg = self.app.flash

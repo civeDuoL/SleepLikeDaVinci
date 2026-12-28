@@ -1,4 +1,6 @@
 """Follow new task_complete records in local Codex sessions while the window is open."""
+import ctypes
+import ipaddress
 import json
 import socket
 import sqlite3
@@ -31,6 +33,47 @@ def local_address(host):
             return sock.getsockname()[0]
     except (OSError, ValueError):
         return ""
+
+
+def interface_mask(local):
+    """Match the OS-selected source, not the first adapter (often a VPN)."""
+    if not local or sld.os.name != "nt":
+        return None
+    class Row(ctypes.Structure):
+        _fields_ = [("address",ctypes.c_ubyte*4), ("index",ctypes.c_uint32),
+                    ("mask",ctypes.c_ubyte*4), ("broadcast",ctypes.c_uint32),
+                    ("reassembly",ctypes.c_uint32), ("unused",ctypes.c_uint16),
+                    ("flags",ctypes.c_uint16)]
+    class Table(ctypes.Structure):
+        _fields_ = [("count",ctypes.c_uint32), ("rows",Row*1)]
+    try:
+        get = ctypes.windll.iphlpapi.GetIpAddrTable
+        size = ctypes.c_uint32()
+        if get(None,ctypes.byref(size),False) != 122:  # ERROR_INSUFFICIENT_BUFFER
+            return None
+        buf = ctypes.create_string_buffer(size.value)
+        if get(buf,ctypes.byref(size),False) != 0:
+            return None
+        count = ctypes.c_uint32.from_buffer(buf).value
+        if Table.rows.offset + count*ctypes.sizeof(Row) > len(buf):
+            return None
+        rows = (Row*count).from_buffer(buf,Table.rows.offset)
+        masks = {socket.inet_ntoa(bytes(row.mask)) for row in rows
+                 if socket.inet_ntoa(bytes(row.address)) == local}
+        return masks.pop() if len(masks)==1 else None
+    except (OSError, ValueError, AttributeError, ctypes.ArgumentError):
+        return None
+
+
+def subnet(host, local):
+    mask = interface_mask(local)
+    if not mask or mask == "0.0.0.0":
+        return None
+    try:
+        network = ipaddress.IPv4Network((local,mask), strict=False)
+        return ipaddress.IPv4Address(host) in network
+    except ValueError:
+        return None
 
 
 class Watcher:
@@ -90,6 +133,7 @@ class PhoneMonitor:
         self.hidden = False
         self.paused = False
         self.next_search = 0
+        self.confirmed = 0
 
     def check(self, device):
         result = sld.reception(device)
@@ -108,10 +152,13 @@ class PhoneMonitor:
             try:
                 device = sld.phone()
                 if device and not self.paused:
+                    started = time.time()
                     sample = self.check(device)
                     if not stop.is_set() and not self.paused and not self.refresh.is_set():
+                        self.confirmed = started if sample[1] == "online" else 0
                         report("phone", sample)
             except (ValueError, OSError, TypeError):
+                self.confirmed = 0
                 if device and not self.paused:
                     report("phone", (device,"offline"))
             self.refresh.wait(6 if self.hidden else 4)
@@ -135,12 +182,19 @@ def run(stop, report, monitor=None):
                 result = sld.handle(event)
                 if result:
                     report("notice", result)
-                pending[event["turn_id"]] = event["completed_at"]
-            for turn, stamp in list(pending.items()):
+                pending[event["turn_id"]] = event
+            for turn, event in list(pending.items()):
+                if stop.is_set():
+                    return
+                stamp = event["completed_at"]
+                if monitor and not monitor.paused:
+                    result = sld.retry(event, monitor.confirmed)
+                    if result:
+                        report("notice", result)
                 if sld.delivery_receipt(turn):
                     report("completion", stamp)
                     del pending[turn]
-                elif time.time()-stamp > 30:
+                elif time.time()-stamp >= sld.RETRY_WINDOW:
                     del pending[turn]
         except (sqlite3.Error, OSError, ValueError) as exc:
             if state != "error":

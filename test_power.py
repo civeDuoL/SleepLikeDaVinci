@@ -299,7 +299,7 @@ class BindingTest(Isolated):
             self.skipTest("Set JAVA_HOME for the Java integration suite")
         subprocess.run([java/"javac.exe","-encoding","UTF-8","-d",sld.HOME,"android/src/Protocol.java",
                         "android/src/PowerLink.java","android/src/Release.java","android/src/Reception.java",
-                        "android/src/RecentHistory.java", "android/test/CompanionChecks.java"],check=True)
+                        "android/src/Discovery.java","android/src/RecentHistory.java", "android/test/CompanionChecks.java"],check=True)
         with subprocess.Popen([java/"java.exe","-cp",sld.HOME,"app.sld.local.CompanionChecks"],
                               stdout=subprocess.PIPE, text=True) as phone:
             port = int(phone.stdout.readline())
