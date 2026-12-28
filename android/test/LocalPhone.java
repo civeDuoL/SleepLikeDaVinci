@@ -52,11 +52,14 @@ public final class LocalPhone {
             if (args.length > 1) {
                 byte[] expected = java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(args[1]));
                 alerts.setSoTimeout(240000);
-                for (int i=0; i<2; i++) {
+                for (int i=0; i<2; ) {
+                    AtomicBoolean handled = new AtomicBoolean();
                     int expectedKind = i == 0 ? 4 : 3;
                     try (Socket client = alerts.accept()) {
                         if (!ip.equals(client.getInetAddress())) throw new IllegalArgumentException("Not local");
                         Protocol.receive(client, key, (kind, level, data) -> {
+                            if (kind == 6) return true;
+                            handled.set(true);
                             if (kind != expectedKind) throw new AssertionError("Unexpected command");
                             if (kind == 4 && level == 4 && new String(data, StandardCharsets.UTF_8).equals("SLD Demo"))
                                 System.out.println("Project delivered");
@@ -66,6 +69,7 @@ public final class LocalPhone {
                             return true;
                         });
                     }
+                    if (handled.get()) i++;
                 }
             }
         }

@@ -2,6 +2,7 @@
 import json
 import sqlite3
 import time
+import threading
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -72,14 +73,41 @@ class Watcher:
         return events
 
 
-def run(stop, report):
+class PhoneMonitor:
+    def __init__(self):
+        self.refresh = threading.Event()
+        self.hidden = False
+        self.paused = False
+        self.next_search = 0
+
+    def check(self, device):
+        result = sld.reception(device)
+        if result == "offline" and time.monotonic() >= self.next_search:
+            self.next_search = time.monotonic()+30
+            moved = sld.rediscover(device)
+            if moved and moved != device:
+                device = moved
+                result = sld.reception(device)
+        return device, result
+
+    def run(self, stop, report):
+        while not stop.is_set():
+            self.refresh.clear()
+            try:
+                device = sld.phone()
+                if device and not self.paused:
+                    sample = self.check(device)
+                    if not stop.is_set() and not self.paused and not self.refresh.is_set():
+                        report("phone", sample)
+            except (ValueError, OSError, TypeError):
+                pass
+            self.refresh.wait(20 if self.hidden else 4)
+
+
+def run(stop, report, monitor=None):
     watcher = Watcher()
-    try:
-        device = sld.phone()
-        if device and sld.rediscover(device) and not stop.is_set():
-            report("device", "")
-    except (OSError, ValueError):
-        pass
+    if monitor:
+        threading.Thread(target=monitor.run, args=(stop, report), daemon=True).start()
     pending = {}
     state = None
     while not stop.is_set():

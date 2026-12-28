@@ -88,12 +88,30 @@ public final class CompanionChecks {
                 if (i == 1) require(link.request(link.view(4100).id, 4200));
                 if (i == 3) link.cancel(link.view(6100).id, 6200);
             }
+            for (boolean allowed : new boolean[]{true,false,true}) {
+                try (Socket sock = server.accept()) {
+                    Protocol.receive(sock, key, (kind, level, data) -> {
+                        require(kind == 6 && level == 2 && data == null);
+                        return allowed;
+                    });
+                }
+            }
         }
         require(!link.view(8100).pending);
         System.out.println("verified");
     }
 
     public static void main(String[] args) throws Exception {
+        require(Reception.resume(false,false,true,true));
+        require(!Reception.resume(false,false,false,true));
+        require(!Reception.resume(true,false,true,true));
+        require(!Reception.resume(true,true,true,false));
+        require(Reception.resume(true,true,false,true));
+        require(Reception.state(false,true,true)==Reception.OFF);
+        require(Reception.state(true,false,true)==Reception.WAITING);
+        require(Reception.state(true,true,true)==Reception.READY);
+        require(Reception.state(true,true,false)==Reception.BLOCKED);
+        require(Reception.READY.background != Reception.OFF.background);
         updates();
         prompts();
         if (args.length > 0 && args[0].equals("public")) {

@@ -202,6 +202,8 @@ public final class ReceiverService extends Service {
             if (closed || !client.getInetAddress().isSiteLocalAddress()) return;
             String key = prefs.getString("key", "");
             Protocol.receive(client, key, (kind, level, data) -> {
+                if (kind == 6) return !closed && enabled && key.equals(prefs.getString("key", ""))
+                        && notifications.areNotificationsEnabled();
                 if (kind == 3) return !closed && key.equals(prefs.getString("key", ""))
                         && Upgrade.stage(this, data);
                 String project = kind == 4 ? new String(data, java.nio.charset.StandardCharsets.UTF_8) : "";

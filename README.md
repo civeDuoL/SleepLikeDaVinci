@@ -2,7 +2,14 @@
 
 让 Codex 继续工作，你先歇一会儿。Windows 电脑在一轮回复结束后，按项目提醒设置直接通知同一局域网内的 Android 手机。支持显示项目名、振动、闹钟响铃和锁屏通知。
 
-**0.7.0**　[官网下载](https://sleep-like-davinci.pages.dev/) · [Windows x64](https://sleep-like-davinci.pages.dev/downloads/SleepLikeDaVinci-0.7.0.exe) · [Android APK](https://sleep-like-davinci.pages.dev/downloads/SleepLikeDaVinci-0.7.0.apk) · [SHA-256](https://sleep-like-davinci.pages.dev/downloads/SHA256SUMS.txt) · [技术文档](docs/README.md)
+**0.7.1**　[官网下载](https://sleep-like-davinci.pages.dev/) · [Windows x64](https://sleep-like-davinci.pages.dev/downloads/SleepLikeDaVinci-0.7.1.exe) · [Android APK](https://sleep-like-davinci.pages.dev/downloads/SleepLikeDaVinci-0.7.1.apk) · [SHA-256](https://sleep-like-davinci.pages.dev/downloads/SHA256SUMS.txt) · [技术文档](docs/README.md)
+
+## 0.7.1 的变化
+
+- 修复 Windows 托盘点击闪退。日常使用只需最小化，不用配置独立提醒。完全退出后的提醒需要额外授权，设置页可随时查看步骤和实际命令。
+- Windows 分开显示 Codex 监听和手机接收。正常显示窗口时约每 4 秒无声检查一次，托盘中约 20 秒。手机关闭接收或网络不通时显示「接收关闭或离线」。
+- 手机接收正常用绿色，关闭或通知受限用红色，等待 Wi-Fi 用琥珀色。更新后重新打开应用时沿用原开关，明确关闭会保留。
+- 关机检查允许仅有已知隐藏辅助窗口的 WPS 后台进程。文档窗口和用途不明的窗口仍会拦截。
 
 ## 旧版手机如何更新
 
@@ -21,7 +28,7 @@
 2. 手机点「开启接收」，允许通知。确认出现手机 IP，再点「快速配对」，保持界面打开。
 3. 90 秒内在电脑点「配对手机」，核对自动找到的 IP 或手动填写，点「发起快速配对」。确认两端 8 位校验码完全相同后，在手机上允许。
 4. 先调低手机闹钟音量，再点电脑「紧急试听」。从通知栏或手机应用内停止响铃。再分别测试锁屏和亮屏。
-5. 在电脑上开启想关注的项目，确认主界面显示「正在监听」。保持窗口打开或最小化。让对应项目回复一次「好」即可验证实际提醒。
+5. 在电脑上开启想关注的项目，确认主界面显示「Codex 监听中」和「手机接收正常」。保持窗口打开或最小化。让对应项目回复一次「好」即可验证实际提醒。
 
 如果手机和电脑没有显示校验码，可在手机「⋮ → 查看或复制备用长码」中查看 32 位长码。电脑填入 IP 和长码，点「使用备用长码」。输入框会自动转为大写并每四位分组。IPv4 分成四段，点始终可见，左右方向键切换并选中相邻段。支持粘贴整个地址，短段可按空格或点提前分隔，例如 `1921681 23` 会得到 `192.168.1.23`。请勿分享长码。
 
@@ -37,7 +44,7 @@
 
 - 电脑端列出本地 Codex 项目，近 7 天有活动的优先显示。滚动到底部可以手动展开无更新项目。开关和档位会保留，开启总数包含已折叠的项目。点击名称可查看统计。设置中可另行[导入本地项目清单](docs/architecture.md)，仅作展示。
 - 手机开启接收后可以切到后台，在应用内会弹出任务完成提示。若锁屏后收不到，可点「⋮ → 后台运行设置」检查限制。锁屏、悬浮通知、后台运行和声音受系统设置影响。手机关闭接收时无法收取提醒。请保留独立的起床闹钟。
-- Windows 最小化会放入托盘，点击图标恢复，关闭时可以选择退出或保留监听。「设置 → 退出后仍提醒」可选，启用后需在 Codex CLI 输入 `/hooks`，核对并信任用户级 Stop 命令后重启 Codex。此前配过的版本请点「更新配置」。[Codex 钩子文档](https://developers.openai.com/codex/hooks/)
+- Windows 最小化会放入托盘，点击图标恢复，关闭时可以选择退出或保留监听。「设置 → 完全退出后仍提醒」可选，启用后需在 Codex CLI 输入 `/hooks`，核对并信任用户级 Stop 命令后重启 Codex。此前配过的版本请点「更新配置」。[Codex 钩子文档](https://developers.openai.com/codex/hooks/)
 - 手机上收到提醒表示本轮对话已结束，也可能是 Codex 在等待澄清。应用不判断开发任务是否成功，不会补发离线时错过的消息。
 
 ## 从手机请求电脑关机

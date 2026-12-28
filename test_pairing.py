@@ -1,4 +1,5 @@
 """No LAN traffic or real settings. Exercise the actual Tk widgets and recovery paths."""
+import gc
 import hmac
 import socket
 import tempfile
@@ -16,6 +17,9 @@ from entry_fields import format_ip, format_code
 
 class Isolated(unittest.TestCase):
     def setUp(self):
+        # Finalize any prior Tk interpreter on its owning thread, before
+        # starting mock workers that can otherwise trigger cyclic collection.
+        gc.collect()
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         home = Path(tmp.name)
@@ -133,7 +137,7 @@ class FormatTest(unittest.TestCase):
 class DialogTest(Isolated):
     def setUp(self):
         super().setUp()
-        watcher = patch("watch.run")
+        watcher = patch("watch.run",return_value=None)
         watcher.start()
         self.addCleanup(watcher.stop)
         finder = patch("sld.find_phones", return_value=[])

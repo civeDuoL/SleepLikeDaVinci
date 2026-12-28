@@ -97,6 +97,17 @@ class TaskTest(Isolated):
 
 
 class SafetyTest(unittest.TestCase):
+    def test_wps_without_document_windows(self):
+        self.assertFalse(safety.WPS_APPS & safety.EDITORS)
+        for kind in ("IME","QEventDispatcherWin32_Internal_Widget123",
+                     "__#_ACCOUNTSDK WINIPC CHANNEL NAME_#__","KAccountWnd_Kso_classname_qingSdk"):
+            self.assertTrue(safety.wps_helper(kind,False))
+            self.assertFalse(safety.wps_helper(kind,True))
+        for kind in ("KMainWindow", "OpusApp", "Qt6QWindowIcon", "", "unrecognized"):
+            self.assertFalse(safety.wps_helper(kind,True))
+            self.assertFalse(safety.wps_helper(kind,False))
+
+
     def test_editor_or_unknown_window_blocks(self):
         self.assertFalse(safety.window_allowed(r"C:\Apps\editor.exe", "Chrome_WidgetWin_1", "draft"))
         self.assertFalse(safety.window_allowed(r"C:\Temp\explorer.exe", "Shell_TrayWnd", ""))
@@ -244,7 +255,7 @@ class BindingTest(Isolated):
         if not (java/"javac.exe").is_file():
             self.skipTest("Set JAVA_HOME for the Java integration suite")
         subprocess.run([java/"javac.exe","-encoding","UTF-8","-d",sld.HOME,"android/src/Protocol.java",
-                        "android/src/PowerLink.java","android/src/Release.java",
+                        "android/src/PowerLink.java","android/src/Release.java","android/src/Reception.java",
                         "android/test/CompanionChecks.java"],check=True)
         with subprocess.Popen([java/"java.exe","-cp",sld.HOME,"app.sld.local.CompanionChecks"],
                               stdout=subprocess.PIPE, text=True) as phone:
@@ -264,5 +275,7 @@ class BindingTest(Isolated):
                 self.assertEqual(power.exchange(device,grant,power.COUNTDOWN,60),power.REQUEST)
                 self.assertEqual(power.exchange(device,grant,power.FINAL),power.CANCEL)
                 self.assertEqual(power.exchange(device,grant,power.CLOSED,reason=1),power.IDLE)
+                for state in ("online","blocked","online"):
+                    self.assertEqual(sld.reception(device),state)
             self.assertEqual(phone.communicate(timeout=5)[0].strip(),"verified")
             self.assertEqual(phone.returncode,0)

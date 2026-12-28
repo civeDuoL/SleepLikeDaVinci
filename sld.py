@@ -25,7 +25,7 @@ FROZEN = getattr(sys, "frozen", False)
 ORIGIN = Path(sys.executable) if FROZEN else Path(__file__)
 SCRIPT = HOME / ("sld-hook.exe" if FROZEN else "sld.py")
 LEVELS = {2: "静默", 3: "普通", 4: "高", 5: "紧急"}
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 PORT = 47861
 DISCOVERY_PORT = PORT + 2
 LAN = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
@@ -403,6 +403,32 @@ def connect_phone(device, retry=False, *, recover=False):
         return socket.create_connection(address, timeout=4)
 
 
+def reception(device):
+    """Silent authenticated health check, never send a notification or pairing event."""
+    key = bytes.fromhex(device["code"])
+    try:
+        with socket.create_connection((device["host"], PORT), timeout=1.5) as conn:
+            challenge = read_exact(conn, 20)
+            if challenge[:8] != b"SLD2SLD4":
+                return "offline"
+            command = bytes((6, 2))
+            tag = hmac.digest(key, challenge + command, "sha256")
+            conn.sendall(command + tag)
+            try:
+                ack = read_exact(conn, 33)
+            except ConnectionError:
+                # Older phones close an unknown command. An authenticated UDP
+                # answer confirms the service, without overwriting "最近提醒".
+                hosts = find_phones(device["code"], timeout=.65, destination=device["host"])
+                return "legacy" if device["host"] in hosts else "offline"
+            proof = hmac.digest(key, b"ack" + tag + ack[:1], "sha256")
+            if not hmac.compare_digest(proof, ack[1:]):
+                return "offline"
+            return {0:"online", 1:"blocked"}.get(ack[0], "offline")
+    except OSError:
+        return "offline"
+
+
 def publish(device, level, kind=1, apk=None, *, project=""):
     # kind 0 = connection check, 1 = test, 2 = Codex Stop, 3 = APK transfer
     if not device:
@@ -546,10 +572,22 @@ def configure(enable):
     save(HOOKS, data)
 
 
+def hook_command():
+    return next((group["hooks"][0]["command"] for group in read_hooks()[1] if ours(group)), "")
+
+
+def hook_seen():
+    try:
+        return (HOME / "hook-seen.txt").stat().st_mtime_ns >= max(
+            SCRIPT.stat().st_mtime_ns, HOOKS.stat().st_mtime_ns)
+    except OSError:
+        return False
+
+
 def run_hook():
     try:
         if sys.stdin is not None:
-            handle(json.load(sys.stdin.buffer))
+            event = json.load(sys.stdin.buffer)
         else:
             # A GUI executable has no Python console, but Codex passes a Windows pipe.
             import ctypes
@@ -558,7 +596,13 @@ def run_hook():
             get_handle.restype = ctypes.c_void_p
             fd = msvcrt.open_osfhandle(get_handle(-10), os.O_RDONLY | os.O_BINARY)
             with os.fdopen(fd, "rb") as stream:
-                handle(json.load(stream))
+                event = json.load(stream)
+        if event.get("hook_event_name") == "Stop":
+            try:
+                atomic_write(HOME / "hook-seen.txt", str(int(time.time())).encode("ascii"))
+            except OSError:
+                pass
+        handle(event)
     except Exception as error:
         try:
             log("通知失败 · " + type(error).__name__)

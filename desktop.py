@@ -68,11 +68,12 @@ class App:
         root.report_callback_exception = lambda typ, exc, tb: messagebox.showerror(
             "SLD", str(exc), parent=root)
         self.cfg = sld.settings()
-        self.results = queue.Queue()
+        self.results = queue.SimpleQueue()
         self.busy = self.expanded = self.hidden = False
         self.tray = self.power = self.close_box = None
         self.listener = "连接 Codex 中"
         self.stop = threading.Event()
+        self.monitor = watch.PhoneMonitor()
 
         head = tk.Frame(root, bg=INK, padx=20, pady=13)
         head.pack(fill="x")
@@ -153,7 +154,7 @@ class App:
         root.bind("<Unmap>", self.unmapped, add="+")
         root.bind("<Destroy>", self.close, add="+")
         self.periodic_timer = root.after(60000, self.periodic)
-        threading.Thread(target=watch.run, args=(self.stop, self.on_watch), daemon=True).start()
+        threading.Thread(target=watch.run, args=(self.stop, self.on_watch, self.monitor), daemon=True).start()
         self.poll()
 
     def columns(self, frame):
@@ -165,6 +166,7 @@ class App:
     def close(self, event):
         if event.widget is self.root:
             self.stop.set()
+            self.monitor.refresh.set()
             if self.power:
                 self.power.cancel()
             if self.tray:
@@ -183,17 +185,19 @@ class App:
     def minimize(self):
         try:
             if self.tray is None:
-                self.tray = tray.Tray(self.root, self.icon, self.restore, self.confirm_close)
+                self.tray = tray.Tray(self.results.put, self.icon, self.restore, self.confirm_close)
             if not self.tray.show():
                 raise OSError()
-            self.hidden = True
+            self.hidden = self.monitor.hidden = True
             self.root.withdraw()
         except OSError:
             self.restore()
             self.flash.show("托盘不可用，已保留主窗口。", WARN, 6500)
 
     def restore(self):
-        self.hidden = False
+        self.hidden = self.monitor.hidden = False
+        self.device_status()
+        self.monitor.refresh.set()
         self.root.deiconify()
         self.root.lift()
         if self.tray:
@@ -232,7 +236,7 @@ class App:
             independent = sld.installed()
         except (ValueError, OSError, AttributeError):
             independent = False
-        text = ("退出后由 Codex 的独立提醒负责发送。" if independent
+        text = ("退出后仅已获 Codex 信任的独立提醒可用。" if independent
                 else "放入托盘可继续监听，退出程序将停止监听。")
         if self.power:
             text += "\n退出程序会撤销本次关机授权。"
@@ -264,18 +268,23 @@ class App:
         else:
             button(win, "授权一次…", lambda: (win.destroy(), self.authorize())).pack(anchor="w")
         separate()
-        section("退出后仍提醒", "最小化到托盘即可继续监听。若要完全退出 SLD 后仍能提醒，可让 Codex 在回复结束时调用 SLD。")
+        section("完全退出后仍提醒  ·  可选", "平时最小化到托盘即可，无需设置。只有退出 SLD 进程后还要提醒，才需要在 Codex 中授权。")
         hook = tk.Frame(win, bg="white")
         hook.pack(fill="x")
         try:
             active = sld.installed()
             update = active and sld.needs_update()
-            label(hook, "已配置" if active else "未配置", 10, OK if active else MUTED).pack(side="left")
+            seen = active and not update and sld.hook_seen()
+            state = ("未启用" if not active else "需更新" if update else
+                     "已收到调用" if seen else "已写入 · 待验证")
+            label(hook, state, 9, OK if seen else WARN if active else MUTED).pack(side="left")
+            if active:
+                button(hook, "查看步骤", lambda: (win.destroy(), self.hook_help())).pack(side="left", padx=6)
             def toggle(enable):
                 sld.configure(enable)
                 win.destroy()
                 if enable:
-                    messagebox.showinfo("还需在 Codex 确认", "请在 Codex CLI 输入 /hooks，核对并信任 .sld 下的命令，再重启 Codex。", parent=self.root)
+                    self.hook_help()
                 else:
                     self.flash.show("已停用退出后提醒，请重启 Codex。")
             button(hook, "停用" if active else "启用", lambda: toggle(not active)).pack(side="right")
@@ -289,6 +298,30 @@ class App:
         separate()
         section("自动提醒强度", "按近 7 天的活跃对话数调整。1–2 个为普通，3–7 个为高，8 个及以上为紧急。紧急响铃最长 30 秒。")
         button(win, "完成", win.destroy, True).pack(anchor="e")
+        self.center(win)
+
+    def hook_help(self):
+        win = self.dialog("完全退出后的提醒")
+        width = round(420*self.root.winfo_fpixels("1i")/96)
+        def paragraph(text, color=MUTED):
+            label(win, text, 10, color, justify="left", wraplength=width).pack(anchor="w", pady=(0, 9))
+        label(win, "确认 Codex 可以调用 SLD", 13, INK, True).pack(anchor="w", pady=(0, 10))
+        paragraph("只想最小化？直接关闭这份说明即可。托盘监听不需要授权。", BLUE)
+        paragraph("1   打开 Windows 开始菜单，搜索并打开 PowerShell。输入 codex 并回车。若提示找不到命令，可以只用托盘模式。")
+        paragraph("2   等 Codex 启动后，在它的输入框里输入 /hooks 并回车。找到 Stop 下来自用户配置的 SLD 命令。")
+        paragraph("3   逐字核对下面的命令。仅在完全一致时选择信任（Trust）。找不到对应项或命令不同，请勿授权。")
+        command = sld.hook_command()
+        paragraph(command or "没有找到对应配置。", INK)
+        paragraph("4   重启 Codex，开启一个项目的提醒，发一条简短请求。完成后重新打开 SLD 设置，看到「已收到调用」表示独立命令运行过。")
+        actions = tk.Frame(win, bg="white")
+        actions.pack(fill="x")
+        def copy():
+            win.clipboard_clear()
+            win.clipboard_append("/hooks")
+            copy_button.config(text="已复制 /hooks")
+        copy_button = button(actions, "复制 /hooks", copy)
+        copy_button.pack(side="left")
+        button(actions, "关闭", win.destroy, True).pack(side="right")
         self.center(win)
 
     def authorize(self):
@@ -355,6 +388,9 @@ class App:
         self.results.put(show)
 
     def on_watch(self, state, text):
+        if state == "phone":
+            self.results.put(lambda: self.phone_sample(*text))
+            return
         if state == "completion":
             session = self.power
             if session is not None:
@@ -365,11 +401,11 @@ class App:
             if state == "device":
                 self.device_status()
             elif state == "notice":
-                self.device_status()
+                self.monitor.refresh.set()
                 bad = "失败" in text
                 self.flash.show(text, WARN if bad else OK, 7000 if bad else 4000)
             else:
-                self.listener = "正在监听" if state == "active" else "监听重试中"
+                self.listener = "Codex 监听中" if state == "active" else "Codex 监听异常"
                 self.status.config(text="●  "+self.listener, fg="#98eacf" if state == "active" else "#ffd1a4")
                 if state != "active":
                     self.flash.show(text, WARN, 7000)
@@ -377,9 +413,22 @@ class App:
                         self.revoke()
         self.results.put(show)
 
-    def device_status(self):
+    def phone_sample(self, device, state):
+        if self.busy or device != sld.phone() or self.monitor.refresh.is_set():
+            return
+        self.device_status(state)
+
+    def device_status(self, state="checking"):
         device = sld.phone()
-        self.phone_title.config(text="Android  ·  已配对" if device else "Android 手机")
+        text, color = {
+            "checking": ("正在检查手机", MUTED),
+            "online": ("●  手机接收正常", OK),
+            "legacy": ("●  手机接收已开启", OK),
+            "blocked": ("！ 手机通知权限关闭", WARN),
+            "offline": ("！ 接收关闭或离线", WARN),
+        }[state]
+        self.phone_title.config(text=text if device else "Android 手机",
+                                fg=color if device else MUTED)
         self.device.config(text=device["host"] if device else "尚未配对")
 
     def pair(self):
@@ -512,6 +561,7 @@ class App:
                 report("手机验证成功，但无法保存配置。请检查 .sld 目录写入权限。")
                 return
             self.device_status()
+            self.monitor.refresh.set()
             self.revoke()
             self.flash.show("配对成功，手机已验证。")
             win.destroy()
@@ -552,6 +602,7 @@ class App:
         self.source = sld.sync(self.cfg)
         self.render()
         if feedback:
+            self.monitor.refresh.set()
             self.flash.show("项目清单已刷新。" if self.source == "Codex" else self.source,
                             OK if self.source == "Codex" else WARN)
 
@@ -718,7 +769,7 @@ class App:
     def test(self, level, apk=None):
         if self.busy:
             return
-        self.busy = True
+        self.busy = self.monitor.paused = True
         for control in (self.trial, self.upgrade, self.pair_button):
             control.config(state="disabled")
         self.flash.show("正在传送更新…" if apk else "正在等待手机确认…", BLUE, 0)
@@ -740,7 +791,8 @@ class App:
 
     def test_done(self, result, failed):
         self.device_status()
-        self.busy = False
+        self.busy = self.monitor.paused = False
+        self.monitor.refresh.set()
         for control in (self.trial, self.upgrade, self.pair_button):
             control.config(state="normal")
         self.flash.show(result, WARN if failed else OK, 7500 if failed else 4000)

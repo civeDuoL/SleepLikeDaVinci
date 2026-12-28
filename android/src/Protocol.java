@@ -136,7 +136,7 @@ final class Protocol {
             out.write(mac.doFinal());
             return;
         }
-        if (kind < 0 || kind > 4 || level < 2 || level > 5) return;
+        if ((kind < 0 || kind > 4 || level < 2 || level > 5) && !(kind == 6 && level == 2)) return;
         byte[] data = null;
         if (kind == 4) {
             mac.update(new byte[]{'p','h','o','n','e'});

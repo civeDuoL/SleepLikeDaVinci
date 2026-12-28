@@ -59,10 +59,10 @@ if os.name == "nt":
 class Tray:
     CALLBACK = 0x8000 + 71
 
-    def __init__(self, root, icon, restore, confirm_exit):
+    def __init__(self, enqueue, icon, restore, confirm_exit):
         if os.name != "nt":
             raise OSError("Tray unavailable")
-        self.root, self.restore, self.confirm_exit = root, restore, confirm_exit
+        self.enqueue, self.restore, self.confirm_exit = enqueue, restore, confirm_exit
         self.name = f"SLD.Tray.{os.getpid()}.{id(self)}"
         self.proc = WndProc(self._message)
         self.data = NotifyData(size=c.sizeof(NotifyData), id=1, flags=7,
@@ -108,14 +108,16 @@ class Tray:
             self.data.icon = None
 
     def _message(self, hwnd, msg, wp, lp):
+        # Native dispatch can run inside Tcl_DoOneEvent with the GIL released.
+        # Re-entering Tk here (even after_idle) can abort CPython. Queue work only.
         if msg == taskbar and self.visible:
             self.visible = False
             if not self.show():
-                self.root.after_idle(self.restore)
+                self.enqueue(self.restore)
             return 0
         if msg == self.CALLBACK and self.visible:
             if lp in (0x202, 0x400, 0x401):  # WM_LBUTTONUP, NIN_SELECT, NIN_KEYSELECT
-                self.root.after_idle(self.restore)
+                self.enqueue(self.restore)
             elif lp in (0x205, 0x7b):
                 self._menu(hwnd)
             return 0
@@ -135,6 +137,6 @@ class Tray:
             choice = menu_show(menu, 0x102, point.x, point.y, 0, hwnd, None)
             post(hwnd, 0, 0, 0)
             if choice:
-                self.root.after_idle(self.restore if choice == 1 else self.confirm_exit)
+                self.enqueue(self.restore if choice == 1 else self.confirm_exit)
         finally:
             menu_destroy(menu)

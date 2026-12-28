@@ -175,11 +175,24 @@ def other_users(kernel):
 
 # Conservatively catch common applications with hidden document windows or tray mode.
 EDITORS = frozenset("""
-    winword.exe excel.exe powerpnt.exe visio.exe onenote.exe wps.exe et.exe wpp.exe
+    winword.exe excel.exe powerpnt.exe visio.exe onenote.exe
     notepad.exe notepad++.exe wordpad.exe soffice.bin soffice.exe code.exe cursor.exe
     devenv.exe photoshop.exe illustrator.exe acad.exe blender.exe unity.exe idea64.exe
     pycharm64.exe studio64.exe typora.exe obsidian.exe sublime_text.exe gimp.exe
 """.split())
+
+
+WPS_APPS = frozenset({"wps.exe", "et.exe", "wpp.exe"})
+
+
+def wps_helper(kind, visible):
+    """Only exempt known invisible helpers. Minimized document windows are visible."""
+    if visible:
+        return False
+    return kind.startswith("QEventDispatcherWin32_Internal_Widget") or kind in {
+        "IME", "MSCTFIME UI", "__#_ACCOUNTSDK WINIPC CHANNEL NAME_#__",
+        "KAccountWnd_Kso_classname_qingSdk",
+    }
 
 
 def document_processes(kernel):
@@ -196,16 +209,20 @@ def document_processes(kernel):
     if not handle or handle == c.c_void_p(-1).value:
         raise Blocked(5)
     try:
+        wps = set()
         item = Process(size=c.sizeof(Process))
         if not first(handle, c.byref(item)):
             raise Blocked(5)
         while True:
+            if item.name.lower() in WPS_APPS:
+                wps.add(item.pid)
             if item.name.lower() in EDITORS:
                 raise Blocked(9, item.name)
             if not more(handle, c.byref(item)):
                 if c.get_last_error() != 18:  # ERROR_NO_MORE_FILES
                     raise Blocked(5)
                 break
+        return wps
     finally:
         close(handle)
 
@@ -232,7 +249,7 @@ def window_allowed(image, kind, title):
     return False
 
 
-def open_windows(kernel):
+def open_windows(kernel, wps=()):
     user = c.WinDLL("user32", use_last_error=True)
     callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
     enum = _api(user, "EnumWindows", w.BOOL, callback, w.LPARAM)
@@ -249,16 +266,23 @@ def open_windows(kernel):
     @callback
     def check(hwnd, unused):
         try:
-            if not visible(hwnd):
+            shown = bool(visible(hwnd))
+            if not shown and not wps:
                 return True
             pid = w.DWORD()
             if not get_pid(hwnd, c.byref(pid)):
                 raise Blocked(5)
+            if not shown and pid.value not in wps:
+                return True
             if pid.value == os.getpid():
                 return True
             kind, text = c.create_unicode_buffer(260), c.create_unicode_buffer(512)
             if not classname(hwnd, kind, len(kind)):
                 raise Blocked(5)
+            if pid.value in wps:
+                if wps_helper(kind.value, shown):
+                    return True
+                raise Blocked(9, "WPS 窗口，请保存文档并关闭窗口")
             handle = process(0x1000, False, pid.value)
             if not handle:
                 raise Blocked(5)
@@ -292,7 +316,7 @@ def check_desktop():
     try:
         kernel = c.WinDLL("kernel32", use_last_error=True)
         other_users(kernel)
-        document_processes(kernel)
-        open_windows(kernel)
+        wps = document_processes(kernel)
+        open_windows(kernel, wps)
     except (OSError, AttributeError, ValueError, c.ArgumentError) as exc:
         raise Blocked(5) from exc

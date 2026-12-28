@@ -1,3 +1,4 @@
+import gc
 import json
 import os
 import socket
@@ -320,9 +321,10 @@ class SLDTest(unittest.TestCase):
         send.assert_called_once_with(self.device, 4, 2, project="一")
 
     @patch("sld.find_phones", return_value=[])
-    @patch("watch.run")
+    @patch("watch.run", return_value=None)
     def test_pair_buttons_never_confuse_saved_and_quick(self, watcher, search):
         import desktop
+        gc.collect()
         window = desktop.tk.Tk()
         window.withdraw()
         self.addCleanup(window.destroy)
@@ -344,7 +346,7 @@ class SLDTest(unittest.TestCase):
                 expected = self.device if title!="使用备用长码" else self.device | {"code":"a"*32}
                 check.assert_called_once_with(expected,2,0)
 
-    @patch("watch.run")
+    @patch("watch.run", return_value=None)
     def test_ui(self, watcher):
         import desktop
         window = desktop.tk.Tk()

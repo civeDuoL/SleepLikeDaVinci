@@ -1,5 +1,7 @@
 """Tk interaction tests with isolated settings, no LAN, no real shutdown requests."""
 import json
+import io
+import watch
 import os
 import sys
 import time
@@ -72,6 +74,56 @@ class DesktopTest(Isolated):
         self.root.withdraw()
         self.addCleanup(self.root.destroy)
         self.app = desktop.App(self.root)
+
+    def test_phone_status_independent_and_stale_result_ignored(self):
+        app = self.app
+        app.on_watch("active", "")
+        app.results.get(timeout=1)()
+        for state, word in (("online", "正常"), ("offline","关闭或离线"),
+                            ("blocked","通知权限关闭"), ("online","正常")):
+            app.on_watch("phone", (self.old,state))
+            app.results.get(timeout=1)()
+            self.assertIn(word, app.phone_title["text"])
+            self.assertIn("Codex 监听中",app.status["text"])
+        app.phone_sample(self.new, "offline")
+        self.assertIn("正常", app.phone_title["text"])
+        app.monitor.refresh.set()
+        app.phone_sample(self.old, "offline")
+        self.assertIn("正常", app.phone_title["text"])
+
+    def test_health_check_recovery_is_silent(self):
+        monitor = watch.PhoneMonitor()
+        with patch("sld.publish") as publish, patch("sld.rediscover",return_value=self.new) as recover, \
+                patch("sld.reception",side_effect=["offline","online","offline","blocked"]):
+            self.assertEqual(monitor.check(self.old),(self.new,"online"))
+            self.assertEqual(monitor.check(self.new),(self.new,"offline"))
+            self.assertEqual(monitor.check(self.new),(self.new,"blocked"))
+            recover.assert_called_once_with(self.old)
+            publish.assert_not_called()
+
+    def test_invalid_health_ack_is_never_online(self):
+        with patch("sld.socket.create_connection") as conn:
+            client = conn.return_value.__enter__.return_value
+            client.recv.side_effect = [b"SLD2SLD4"+bytes(12), bytes(33)]
+            self.assertEqual(sld.reception(self.old),"offline")
+            client.recv.side_effect = [b"SLD2SLD4"+bytes(12), b""]
+            with patch("sld.find_phones", return_value=[self.old["host"]]):
+                self.assertEqual(sld.reception(self.old),"legacy")
+
+    def test_hook_guide_and_verified_state(self):
+        sld.configure(True)
+        self.assertFalse(sld.hook_seen())
+        self.app.hook_help()
+        win = next(w for w in self.root.winfo_children() if isinstance(w,tk.Toplevel))
+        words = " ".join(w["text"] for w in win.winfo_children() if isinstance(w,tk.Label))
+        self.assertIn("PowerShell", words)
+        self.assertIn(sld.hook_command(), words)
+        self.assertIn("/hooks", words)
+        from types import SimpleNamespace
+        with patch.object(sys,"stdin",SimpleNamespace(buffer=io.BytesIO(b'{"hook_event_name":"Stop"}'))), \
+                patch.object(sys,"stdout",io.StringIO()),patch("sld.handle"):
+            sld.run_hook()
+        self.assertTrue(sld.hook_seen())
 
     def test_summary_fold_and_preservation(self):
         self.root.update_idletasks()
@@ -206,14 +258,24 @@ class DesktopTest(Isolated):
         self.assertEqual(self.root.state(),"withdrawn")
         icon = app.tray
         tray.notify(2,tray.c.byref(icon.data))
-        icon._message(icon.data.wnd,tray.taskbar,0,0)
-        self.assertTrue(icon.visible)
-        icon._message(icon.data.wnd,icon.CALLBACK,1,0x202)
+        self.assertTrue(tray.post(icon.data.wnd, tray.taskbar, 0, 0))
         self.root.update()
+        self.assertTrue(icon.visible)
+        # Exercise the native callback inside mainloop, not a Python call to _message.
+        def click():
+            self.assertTrue(tray.post(icon.data.wnd,icon.CALLBACK,1,0x202))
+        self.root.after(20, click)
+        self.root.after(500, self.root.quit)
+        self.root.mainloop()
         self.assertFalse(app.hidden)
         self.assertFalse(icon.visible)
         self.assertEqual(self.root.state(),"normal")
-        app.minimize()
-        self.assertTrue(icon.visible)
-        app.restore()
-        self.assertFalse(icon.visible)
+        self.assertFalse(app.stop.is_set())
+        for _ in range(3):
+            app.minimize()
+            self.assertTrue(icon.visible)
+            self.root.after(10, click)
+            self.root.after(300, self.root.quit)
+            self.root.mainloop()
+            self.assertTrue(self.root.winfo_viewable())
+            self.assertFalse(icon.visible)

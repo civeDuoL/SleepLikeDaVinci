@@ -16,7 +16,9 @@ public final class MainActivity extends Activity {
             WHITE = 0xffffffff, BLUE = 0xff3457c8;
     private final Handler main = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
-    private TextView status, address, last;
+    private TextView status, address, last, badge;
+    private LinearLayout top;
+    private Reception displayed;
     private Button toggle, quick, stop, power;
     private UpdateUi updates;
     private ImageButton install;
@@ -121,8 +123,8 @@ public final class MainActivity extends Activity {
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         page.addView(body,new LinearLayout.LayoutParams(-1,0,1));
-        LinearLayout top = panel(body,INK,false,wide);
-        text(top,"W I - F I    /    局域网直连",12,0xffadc8ff);
+        top = panel(body,INK,false,wide);
+        badge = text(top,"",13,WHITE);
         space(top);
         status = text(top,"",compact ? 22 : 27,WHITE);
         address = text(top,"",15,0xffc1ddff);
@@ -259,7 +261,11 @@ public final class MainActivity extends Activity {
         } else if (!getSystemService(NotificationManager.class).areNotificationsEnabled()) {
             notificationSettings();
         } else {
-            startForegroundService(new Intent(this, ReceiverService.class));
+            try {
+                startForegroundService(new Intent(this, ReceiverService.class));
+            } catch (IllegalStateException | SecurityException e) {
+                Toast.makeText(this, "接收服务未启动，请检查后台权限后重试", Toast.LENGTH_LONG).show();
+            }
         }
     }
     @Override public void onRequestPermissionsResult(int req, String[] p, int[] grant) {
@@ -279,9 +285,23 @@ public final class MainActivity extends Activity {
                 } else pendingPair.refresh();
             }
             updates.refresh();
-            status.setText(running ? "正在接收提醒" : enabled ? "正在连接 Wi-Fi" : "接收已关闭");
-            address.setText(running ? "手机 IP   "+ip : enabled ? "连接后自动恢复接收" : "开启接收后显示手机地址");
-            toggle.setText(enabled ? "关闭接收" : "开启接收");
+            Reception state = Reception.state(enabled, running,
+                    getSystemService(NotificationManager.class).areNotificationsEnabled());
+            if (state != displayed) {
+                displayed = state;
+                top.setBackground(box(state.background, 24));
+                badge.setTextColor(state.accent);
+                badge.setText(state == Reception.READY ? "●   在线    /    局域网直连"
+                        : state == Reception.OFF ? "Ⅱ   已暂停    /    不接收提醒"
+                        : state == Reception.BLOCKED ? "！   通知受限" : "◷   正在连接");
+                status.setText(state.title);
+                address.setTextColor(state.accent);
+                toggle.setText(state.action);
+                toggle.setBackground(box(state == Reception.OFF ? WHITE : state.accent, 14));
+                toggle.setTextColor(state.background);
+                toggle.setTypeface(Typeface.DEFAULT_BOLD);
+            }
+            address.setText(state == Reception.READY ? "手机 IP   "+ip : state.detail);
             PowerLink.View offer = ReceiverService.POWER.view(SystemClock.elapsedRealtime());
             boolean showPower = enabled && !offer.label.isEmpty() && (!ReceiverService.ringing || offer.pending);
             power.setVisibility(showPower ? View.VISIBLE : View.GONE);
@@ -306,8 +326,10 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         updates.automatic();
-        if (prefs.getBoolean("receive", false) && !ReceiverService.enabled
-                && getSystemService(NotificationManager.class).areNotificationsEnabled()) startListening();
+        // Pre-0.7 versions saved successful pairing/alert history but no receive switch.
+        if (!ReceiverService.enabled && Reception.resume(prefs.contains("receive"),
+                prefs.getBoolean("receive", false), prefs.contains("last"),
+                getSystemService(NotificationManager.class).areNotificationsEnabled())) startListening();
         shownSeq = prefs.getLong("popupSeq",0);
         update.run();
     }

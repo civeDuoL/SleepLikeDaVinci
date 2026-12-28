@@ -17,12 +17,12 @@
 <main id="top">
   <section class="hero">
     <div class="copy">
-      <p class="label"><i></i> CODEX 任务提醒　/　V0.7.0</p>
+      <p class="label"><i></i> CODEX 任务提醒　/　V0.7.1</p>
       <h1>让 Codex 继续，<br>你先歇一会儿<span>。</span></h1>
       <p class="lead">离开电脑去喝杯咖啡，或是小睡片刻。等 Codex 回复完，手机会告诉你，哪个项目可以回来看看了。</p>
       <div class="actions">
-        <a class="button" id="windows" download href="downloads/SleepLikeDaVinci-0.7.0.exe"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M1 3l8-1v7H1zm9-1 9-1v8h-9zM1 10h8v8l-8-1zm9 0h9v9l-9-1z"/></svg>下载 Windows 版</a>
-        <a class="button alt" id="android" download href="downloads/SleepLikeDaVinci-0.7.0.apk"><svg viewBox="0 0 20 20" aria-hidden="true"><path fill-rule="evenodd" d="m3.4 3 .8-.5 2.2 3.3a10 10 0 0 1 7.2 0l2.2-3.3.8.5-2.1 3.3A9.6 9.6 0 0 1 20 15H0a9.6 9.6 0 0 1 5.5-8.7ZM5.5 10a1 1 0 1 0 0 2 1 1 0 1 0 0-2m9 0a1 1 0 1 0 0 2 1 1 0 1 0 0-2"/></svg>下载 Android 版</a>
+        <a class="button" id="windows" download href="downloads/SleepLikeDaVinci-0.7.1.exe"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M1 3l8-1v7H1zm9-1 9-1v8h-9zM1 10h8v8l-8-1zm9 0h9v9l-9-1z"/></svg>下载 Windows 版</a>
+        <a class="button alt" id="android" download href="downloads/SleepLikeDaVinci-0.7.1.apk"><svg viewBox="0 0 20 20" aria-hidden="true"><path fill-rule="evenodd" d="m3.4 3 .8-.5 2.2 3.3a10 10 0 0 1 7.2 0l2.2-3.3.8.5-2.1 3.3A9.6 9.6 0 0 1 20 15H0a9.6 9.6 0 0 1 5.5-8.7ZM5.5 10a1 1 0 1 0 0 2 1 1 0 1 0 0-2m9 0a1 1 0 1 0 0 2 1 1 0 1 0 0-2"/></svg>下载 Android 版</a>
       </div>
       <p class="meta">Windows 10 / 11 x64　·　Android 8.0+　·　<a href="downloads/SHA256SUMS.txt">文件校验</a></p>
     </div>
@@ -59,7 +59,7 @@
     <div class="steps">
       <article><small>01　/　安装两端</small><h3>接入同一局域网</h3><p>在电脑双击运行 EXE，在手机安装 APK。允许手机发送通知，点「开启接收」。电脑也可以用网线接入同一路由器。</p></article>
       <article><small>02　/　核对校验码</small><h3>先手机，再电脑</h3><p>手机点「快速配对」，电脑点「配对手机」。核对自动找到的 IP 或手填手机地址，点「发起快速配对」。确认两端 8 位校验码相同后，在手机上允许。</p></article>
-      <article><small>03　/　开始监听</small><h3>选好项目，听一次</h3><p>先调低手机闹钟音量，再点「紧急试听」。打开要接收提醒的项目，看到「正在监听」后就可以最小化到托盘。</p></article>
+      <article><small>03　/　开始监听</small><h3>选好项目，听一次</h3><p>先调低手机闹钟音量，再点「紧急试听」。打开要接收提醒的项目，看到「Codex 监听中」和「手机接收正常」后就可以最小化到托盘。</p></article>
     </div>
   </section>
   <section id="help"><div><p class="label">03　/　常见问题</p><h2>离开电脑之前</h2></div>
@@ -67,6 +67,7 @@
       <details open><summary>会把对话传到哪里？</summary><p>SLD 在电脑上识别完成事件。提醒通过局域网发送项目显示名、事件类型和强度，不传对话正文和代码。提醒包经过身份校验，内容未加密，请仅在可信网络使用。</p></details>
       <details><summary>手机换了 IP，需要重新配对吗？</summary><p>电脑启动或连接失败时会尝试找回已配对手机。若网络屏蔽了广播，请在「配对手机」里填入手机当前 IP，选择「保留原配对，仅更新地址」。四段地址用左右键切换，也可以直接粘贴。</p></details>
       <details><summary>快速配对一直等不到连接？</summary><p>核对手机当前的 IP，避开访客 Wi-Fi 和开启设备隔离的网络。重新点手机「快速配对」后，在 90 秒内从电脑发起连接。也可在手机右上角菜单复制备用长码，在电脑选「使用备用长码」。输入时自动大写，每四位用空格分组。</p></details>
+      <details><summary>怎样确认手机正在接收？</summary><p>手机上绿色表示接收正常，红色表示已关闭或通知权限受限，琥珀色表示正在等待 Wi-Fi。电脑端分开显示 Codex 监听和手机接收状态。看到「接收关闭或离线」时，请先检查手机开关和网络。更新后重新打开应用，会保留之前的接收开关。</p></details>
       <details><summary>锁屏后一定会响吗？</summary><p>开启接收后可切到后台。必要时点手机「⋮ → 后台运行设置」。手机系统的后台限制、网络休眠、音量和勿扰模式均可能影响提醒。首次使用建议锁屏几分钟后再试听。请保留独立的起床闹钟。</p></details>
       <details><summary>收到提醒代表项目已经完成吗？</summary><p>一轮回复结束就会触发通知。Codex 也可能在等你回答问题，请回到对应项目核对结果。平时把电脑端最小化到托盘即可。需要完全退出后仍提醒时，在「设置」中单独启用。</p></details>
       <details><summary>如何升级手机端？</summary><p>0.7.0 起，打开手机应用会每天向本站检查一次公开版本号，无须连接电脑。可在「⋮」里关闭自动检查或手动检查。点右上角更新图标，按系统提示安装。旧版请先开启接收，点新版电脑端「更新手机端」。连接不上时可从本站下载 APK 覆盖安装。</p></details>
@@ -76,5 +77,5 @@
     </div>
   </section>
 </main>
-<footer><a href="#top">Sleep Like DaVinci ↑</a><span>Windows + Android　/　0.7.0</span><a href="https://github.com/civeDuoL/SleepLikeDaVinci/issues">反馈问题 ↗</a></footer>
+<footer><a href="#top">Sleep Like DaVinci ↑</a><span>Windows + Android　/　0.7.1</span><a href="https://github.com/civeDuoL/SleepLikeDaVinci/issues">反馈问题 ↗</a></footer>
 </body></html>
