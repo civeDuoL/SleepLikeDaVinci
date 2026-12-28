@@ -17,6 +17,7 @@ public final class ReceiverService extends Service {
     static final String[] LABELS = {"", "", "静默", "普通", "高", "紧急"};
     static volatile String listening = "";
     static volatile String error = "";
+    static final Reception.Peer PEER = new Reception.Peer();
     static final PowerLink POWER = new PowerLink();
     private static volatile String pairStatus = "";
     private static volatile long pairUntil;
@@ -103,6 +104,7 @@ public final class ReceiverService extends Service {
         String cmd = intent == null ? null : intent.getAction();
         if (STOP.equals(cmd)) {
             prefs.edit().putBoolean("receive", false).apply();
+            PEER.clear();
             POWER.reset();
             mute();
             stopSelf();
@@ -188,6 +190,7 @@ public final class ReceiverService extends Service {
                 if (discovery != null) discovery.close();
                 if (!closed) {
                     listening = "";
+                    PEER.clear();
                     POWER.reset();
                 }
             }
@@ -202,8 +205,12 @@ public final class ReceiverService extends Service {
             if (closed || !client.getInetAddress().isSiteLocalAddress()) return;
             String key = prefs.getString("key", "");
             Protocol.receive(client, key, (kind, level, data) -> {
-                if (kind == 6) return !closed && enabled && key.equals(prefs.getString("key", ""))
-                        && notifications.areNotificationsEnabled();
+                if (kind == 6) {
+                    if (closed || !enabled || !key.equals(prefs.getString("key", ""))) return false;
+                    PEER.record(client.getLocalAddress().getHostAddress(),
+                            client.getInetAddress().getHostAddress(), SystemClock.elapsedRealtime());
+                    return notifications.areNotificationsEnabled();
+                }
                 if (kind == 3) return !closed && key.equals(prefs.getString("key", ""))
                         && Upgrade.stage(this, data);
                 String project = kind == 4 ? new String(data, java.nio.charset.StandardCharsets.UTF_8) : "";
@@ -285,6 +292,7 @@ public final class ReceiverService extends Service {
 
     @Override public void onDestroy() {
         closed = true;
+        PEER.clear();
         POWER.reset();
         enabled = false;
         if (worker != null) worker.interrupt();

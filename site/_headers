@@ -3,10 +3,10 @@
   X-Content-Type-Options: nosniff
   Cache-Control: public, max-age=300
 
-/downloads/SleepLikeDaVinci-0.8.0.apk
+/downloads/SleepLikeDaVinci-0.9.0.apk
   Content-Type: application/vnd.android.package-archive
 
-/downloads/SleepLikeDaVinci-0.8.0.exe
+/downloads/SleepLikeDaVinci-0.9.0.exe
   Content-Type: application/octet-stream
 
 /*

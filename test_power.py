@@ -12,7 +12,6 @@ from unittest.mock import MagicMock, patch
 
 import power
 import safety
-import watch
 import sld
 from test_pairing import Isolated
 
@@ -76,20 +75,14 @@ class TaskTest(Isolated):
         with self.assertRaises(safety.Blocked):
             self.checker.check()
 
-    def test_live_choice_and_metadata(self):
-        with patch("watch.sessions",return_value=[("a","D:/Demo",str(self.path))]), \
-                patch("sld.thread_owners",return_value={}):
-            choices = lambda: watch.active_turns({"projects":{}})
-            self.assertFalse(choices())
-            with self.path.open("ab") as file:
-                file.write(b'{"type":"event_msg","payload":{"type":"task_started","turn_id":"round1"}}\n')
-                file.write(b'{"type":"turn_context"}\n{"type":"event_msg","payload":{"type":"user_message"}}\n')
-                file.write(b'{"type":"token_usage_record"}\n{"type":"world_state"}\n')
-            self.assertEqual(choices()[0][1],("a","round1",str(self.path)))
-            with self.assertRaises(safety.Blocked):
-                self.checker.check()
-            self.add("turn_aborted")
-            self.assertFalse(choices())
+    def test_turn_context_still_blocks_during_metadata_writes(self):
+        with self.path.open("ab") as file:
+            file.write(b'{"type":"turn_context"}\n{"type":"token_usage_record"}\n{"type":"world_state"}\n')
+        with self.assertRaises(safety.Blocked) as exc:
+            self.checker.check()
+        self.assertEqual(exc.exception.reason,3)
+        self.add("turn_aborted")
+        self.assertTrue(self.checker.check())
 
     def test_overlay_is_narrowly_scoped(self):
         args = ("C:/Tools/SpeedBall.exe","HwndWrapper[SpeedBall.exe;;123]","")
@@ -217,46 +210,32 @@ class SessionTest(Isolated):
         self.assertIn("App A、App B",self.session.warning)
         self.shutdown_mock.assert_called_once_with()
 
-    def test_auto_only_exact_event_and_no_phone(self):
-        self.session.target = ("a","round1","unchanged")
-        self.session.until = 0
-        for args in [(),("a","another"),("b","round1")]:
-            self.session.completed(time.time(),*args)
-            self.assertFalse(self.session.until)
-        self.session.completed(time.time(),"a","round1")
-        with patch("safety.last_event",return_value=("task_complete","round1")):
-            self.session._run()
-        self.shutdown_mock.assert_called_once_with()
-        self.exchange_mock.assert_not_called()
-        self.assertEqual(self.clock,560.)
+    def test_other_tasks_delay_offer_and_require_phone(self):
+        self.session.checker.check.side_effect = [safety.Blocked(3), safety.Blocked(3), {}, {}]
+        self.exchange_mock.return_value = power.CANCEL
+        self.assert_blocked(1)
+        self.assertEqual(self.clock,506.)
+        self.assertEqual(self.exchange_mock.call_args_list[0].args[2],power.READY)
+        self.assertIn("waiting",[c.args[1] for c in self.report.call_args_list])
 
-    def test_auto_replaced_after_completion(self):
-        self.session.target = ("a","round1","unchanged")
-        with patch("safety.last_event",return_value=("task_complete","another")):
-            self.assert_blocked(7)
+    def test_ambiguous_task_never_offers(self):
+        self.session.checker.check.side_effect = safety.Blocked(4)
+        self.assert_blocked(4)
         self.exchange_mock.assert_not_called()
 
-    def test_auto_abort_while_waiting(self):
-        self.session.target = ("a","round1","unchanged")
-        self.session.until = 0
-        with patch("safety.last_event",return_value=("turn_aborted","round1")):
-            self.assert_blocked(1)
-
-    def test_auto_blocked_on_final_check(self):
-        self.session.target = ("a","round1","unchanged")
-        def late_window():
-            if self.clock >= 560.:
-                raise safety.Blocked(9)
-        self.check_desktop_mock.side_effect = late_window
-        with patch("safety.last_event",return_value=("task_complete","round1")):
-            self.assert_blocked(9)
-
-    def test_task_in_progress(self):
+    def test_task_in_progress_expires_without_phone(self):
+        self.session.expires = self.clock+6
         self.session.checker.check.side_effect = safety.Blocked(3)
+        self.assert_blocked(1)
+        self.exchange_mock.assert_not_called()
+
+    def test_new_task_during_phone_offer(self):
+        self.session.checker.check.side_effect = [{}, {}, safety.Blocked(3)]
+        self.exchange_mock.return_value = power.IDLE
         self.assert_blocked(3)
 
     def test_new_task_during_countdown(self):
-        self.session.checker.check.side_effect = [{"a":1}, {"a":2}]
+        self.session.checker.check.side_effect = [{"a":1}]*3 + [{"a":2}]
         self.assert_blocked(7)
 
     def test_cancel_on_phone_at_last_poll(self):

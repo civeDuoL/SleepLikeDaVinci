@@ -33,7 +33,7 @@ class Blocked(Exception):
         super().__init__(REASONS[reason] + (" · " + detail if detail else ""))
 
 
-def last_event(path, *, subagent=False, identify=False):
+def last_event(path, *, subagent=False):
     """Read backwards, stop on a lifecycle boundary. Do not retain message content."""
     with path.open("rb") as stream:
         end = stream.seek(0, 2)
@@ -62,8 +62,6 @@ def last_event(path, *, subagent=False, identify=False):
                 item = json.loads(line)
                 if item["type"] != "event_msg":
                     if item["type"] == "turn_context":
-                        if identify:
-                            continue
                         raise Blocked(3)
                     if item["type"] not in ("response_item", "session_meta", "compacted",
                                              "token_usage_record", "world_state"):
@@ -71,16 +69,12 @@ def last_event(path, *, subagent=False, identify=False):
                     continue
                 typ = item["payload"]["type"]
                 if typ in ("user_message", "turn_started"):
-                    if identify and typ == "user_message":
-                        continue
                     raise Blocked(3)
                 if typ == "thread_settings_applied":
                     settings_seen = True
                 else:
                     only_settings = False
                 if typ in ("task_started", "task_complete", "turn_aborted"):
-                    if identify:
-                        return typ, item["payload"].get("turn_id")
                     return typ
             end = start
         # Codex pre-creates child contexts with settings but no started turn.

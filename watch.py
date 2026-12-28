@@ -1,5 +1,6 @@
 """Follow new task_complete records in local Codex sessions while the window is open."""
 import json
+import socket
 import sqlite3
 import time
 import threading
@@ -8,7 +9,6 @@ from datetime import datetime
 from pathlib import Path
 
 import sld
-import safety
 
 
 def sessions():
@@ -23,34 +23,14 @@ def sessions():
         """).fetchall()
 
 
-def active_turns(cfg):
-    """Offer only the current identifiable turn of an indexed local main thread."""
+def local_address(host):
+    """Query the outbound IPv4 route for this phone without sending a packet."""
     try:
-        owners = sld.thread_owners()
-        root = sld.normalize(str((sld.CODEX/"sessions").resolve()))+"\\"
-        candidates = []
-        rows = sessions()
-    except (OSError, ValueError, sqlite3.Error):
-        return []
-    for thread, cwd, raw in rows:
-        try:
-            path = Path(raw)
-            if (not path.name.startswith("rollout-") or path.suffix != ".jsonl" or
-                    not sld.normalize(str(path.resolve())).startswith(root)):
-                continue
-            stamp = path.stat().st_mtime
-            if not 0 <= time.time()-stamp < 86400:
-                continue
-            typ, turn = safety.last_event(path, identify=True)
-            if typ != "task_started" or not isinstance(turn, str) or not turn:
-                continue
-            _, project = sld.route(cfg, cwd or "", thread=thread, owners=owners)
-            title = project or sld.ntpath.basename(cwd or "") or "本地对话"
-            label = f"{title[:26]}  ·  {datetime.fromtimestamp(stamp):%H:%M}  ·  {turn[-6:]}"
-            candidates.append((stamp, label, (thread, turn, str(path))))
-        except (safety.Blocked, OSError, ValueError, KeyError, TypeError, AttributeError):
-            continue
-    return [(label, target) for stamp, label, target in sorted(candidates, reverse=True)]
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect((sld.local_ip(host), sld.PORT))
+            return sock.getsockname()[0]
+    except (OSError, ValueError):
+        return ""
 
 
 class Watcher:
@@ -124,6 +104,7 @@ class PhoneMonitor:
     def run(self, stop, report):
         while not stop.is_set():
             self.refresh.clear()
+            device = None
             try:
                 device = sld.phone()
                 if device and not self.paused:
@@ -131,8 +112,9 @@ class PhoneMonitor:
                     if not stop.is_set() and not self.paused and not self.refresh.is_set():
                         report("phone", sample)
             except (ValueError, OSError, TypeError):
-                pass
-            self.refresh.wait(20 if self.hidden else 4)
+                if device and not self.paused:
+                    report("phone", (device,"offline"))
+            self.refresh.wait(6 if self.hidden else 4)
 
 
 def run(stop, report, monitor=None):
@@ -150,7 +132,6 @@ def run(stop, report, monitor=None):
             for event in events:
                 if stop.is_set():
                     break
-                report("finished", event)
                 result = sld.handle(event)
                 if result:
                     report("notice", result)

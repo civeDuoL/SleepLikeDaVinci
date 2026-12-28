@@ -151,9 +151,11 @@ class DesktopTest(Isolated):
     def test_bulk_level_help_and_silent_connection(self):
         app = self.app
         app.cfg["projects"]["chatgpt:x"] = dict(name="List",roots=[],level=0,count=0,enabled=False)
-        app.set_all(False)
+        self.assertEqual(app.bulk["text"],"全部关闭")
+        app.bulk.invoke()
         self.assertFalse(any(p["enabled"] for p in sld.settings()["projects"].values()))
-        app.set_all(True)
+        self.assertEqual(app.bulk["text"],"全部开启")
+        app.bulk.invoke()
         saved = sld.settings()["projects"]
         self.assertTrue(saved["a"]["enabled"] and saved["b"]["enabled"])
         self.assertFalse(saved["chatgpt:x"]["enabled"])
@@ -169,30 +171,52 @@ class DesktopTest(Isolated):
             publish.assert_not_called()
             self.assertIn("连接正常",app.feedback["text"])
 
-    def test_auto_requires_live_selection_and_explicit_consent(self):
-        target = ("thread","turn","local")
-        with patch("watch.active_turns",return_value=[("Demo",target)]) as active, patch("power.Session") as session:
-            self.app.authorize(True)
-            win = next(w for w in self.root.winfo_children() if isinstance(w,tk.Toplevel))
-            go = next(w for frame in win.winfo_children() for w in frame.winfo_children()
-                      if isinstance(w,tk.Button) and "本轮自动" in w["text"])
-            self.assertEqual(go["state"],"disabled")
-            check = next(w for w in win.winfo_children() if isinstance(w,tk.Checkbutton))
-            check.invoke()
-            active.return_value = []
-            with patch("desktop.messagebox.showwarning"):
-                go.invoke()
-            session.assert_not_called()
-            self.assertEqual(go["state"],"disabled")
-            active.return_value = [("Demo",target)]
-            next(w for frame in win.winfo_children() for w in frame.winfo_children()
-                 if isinstance(w,tk.Button) and w["text"]=="刷新").invoke()
-            check.invoke()
-            go.invoke()
-            session.assert_called_once_with(None, self.app.on_power, target=target)
-            self.app.on_watch("finished",dict(completed_at=123,session_id="thread",turn_id="turn"))
-            session.return_value.completed.assert_called_once_with(123,"thread","turn")
-            self.app.revoke()
+    def test_help_events_and_click_pin(self):
+        self.root.deiconify()
+        self.root.update()
+        help = self.app.level_help
+        help.anchor.event_generate("<Enter>")
+        self.root.update_idletasks()
+        self.assertTrue(help.popup.winfo_ismapped())
+        self.assertGreater(help.popup.winfo_width(),100)
+        help.anchor.event_generate("<Leave>")
+        self.assertIsNone(help.popup)
+        help.anchor.event_generate("<Enter>")
+        help.anchor.event_generate("<ButtonPress-1>", x=3, y=3)
+        help.anchor.event_generate("<ButtonRelease-1>", x=3, y=3)
+        help.anchor.event_generate("<Leave>")
+        self.assertTrue(help.pinned)
+        self.assertIsNotNone(help.popup)
+        help.anchor.invoke()
+        self.assertIsNone(help.popup)
+
+    def test_settings_and_project_choices(self):
+        def contents(widget):
+            if isinstance(widget,(tk.Label,tk.Button)):
+                yield widget["text"]
+            for child in widget.winfo_children():
+                yield from contents(child)
+        self.app.options()
+        dialog = next(w for w in self.root.winfo_children() if isinstance(w,tk.Toplevel))
+        words = " ".join(contents(dialog))
+        self.assertNotIn("自动关机",words)
+        self.assertNotIn("ChatGPT",words)
+        self.assertIn("授权一次",words)
+        dialog.destroy()
+        self.app.more_projects()
+        dialog = next(w for w in self.root.winfo_children() if isinstance(w,tk.Toplevel))
+        words = " ".join(contents(dialog))
+        self.assertIn("工作文件夹",words)
+        self.assertIn("不发送提醒",words)
+
+    def test_addresses_reflect_connected_or_last_known(self):
+        with patch("watch.local_address",return_value="192.168.1.123"):
+            self.app.device_status("online")
+            self.assertIn(self.old["host"],self.app.device["text"])
+            self.assertIn("192.168.1.123",self.app.local_address["text"])
+            self.app.device_status("offline")
+            self.assertIn("上次",self.app.device["text"])
+            self.assertNotIn("192.168.1.123",self.app.local_address["text"])
 
     def test_timeout_and_replacement(self):
         msg = self.app.flash
@@ -303,6 +327,15 @@ class DesktopTest(Isolated):
         self.root.deiconify()
         self.root.update()
         self.root.iconify()
+        self.root.update()
+        self.assertEqual(self.root.state(),"iconic")
+        self.assertFalse(app.hidden)
+        self.assertIsNone(app.tray)
+        self.root.deiconify()
+        self.root.update()
+        app.confirm_close()
+        next(w for frame in app.close_box.winfo_children() for w in frame.winfo_children()
+             if isinstance(w,tk.Button) and w["text"]=="最小化到托盘").invoke()
         self.root.update()
         self.assertTrue(app.hidden)
         self.assertTrue(app.tray.visible)

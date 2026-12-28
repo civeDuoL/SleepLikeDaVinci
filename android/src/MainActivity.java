@@ -27,7 +27,8 @@ public final class MainActivity extends Activity {
     private AlertDialog popup;
     private String version;
     private boolean compact;
-    private long shownSeq;
+    private long shownSeq, nextWifiCheck;
+    private String idleIp = "";
 
     private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
     private GradientDrawable box(int color, int radius) {
@@ -125,14 +126,21 @@ public final class MainActivity extends Activity {
         body.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         page.addView(body,new LinearLayout.LayoutParams(-1,0,1));
         top = panel(body,INK,false,wide);
-        badge = text(top,"",13,WHITE);
+        badge = text(top,"",compact ? 14 : 16,WHITE);
+        badge.setTypeface(Typeface.DEFAULT_BOLD);
+        badge.setAutoSizeTextTypeUniformWithConfiguration(11,16,1,android.util.TypedValue.COMPLEX_UNIT_DIP);
+        badge.setLayoutParams(new LinearLayout.LayoutParams(-1,dp(23)));
         space(top);
         status = text(top,"",compact ? 22 : 27,WHITE);
-        address = text(top,"",15,0xffc1ddff);
+        address = text(top,"",20,0xffc1ddff);
+        address.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD));
+        address.setAutoSizeTextTypeUniformWithConfiguration(13,compact ? 19 : 23,1,android.util.TypedValue.COMPLEX_UNIT_DIP);
+        address.setLayoutParams(new LinearLayout.LayoutParams(-1,dp(compact ? 27 : 34)));
         space(top);
         toggle = button(top,"开启接收",0xffc1ddff,INK,v -> {
             if (ReceiverService.enabled) {
                 prefs.edit().putBoolean("receive", false).apply();
+                ReceiverService.PEER.clear();
                 ReceiverService.POWER.reset();
                 stopService(new Intent(this, ReceiverService.class));
             }
@@ -158,7 +166,9 @@ public final class MainActivity extends Activity {
         last.setLayoutParams(new LinearLayout.LayoutParams(-1,0,1));
         last.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("最近提醒")
                 .setMessage(last.getText()).setPositiveButton("关闭",null).show());
-        quick = button(lower,"快速配对",BLUE,WHITE,v -> {
+        LinearLayout actions = new LinearLayout(this);
+        lower.addView(actions,new LinearLayout.LayoutParams(-1,dp(compact ? 42 : 52)));
+        quick = button(actions,"快速配对",BLUE,WHITE,v -> {
             if (pendingPair != null && pendingPair.isActive()) {
                 cancelPair();
                 ReceiverService.pairingNote("已取消，未修改配对信息");
@@ -171,32 +181,46 @@ public final class MainActivity extends Activity {
             pendingPair = new QuickPair(this,quick);
             pendingPair.begin();
         });
-        stop = button(lower,"停止响铃",0xffffc187,INK,v -> mute());
+        quick.setLayoutParams(new LinearLayout.LayoutParams(0,-1,1));
+        stop = button(actions,"停止响铃",0xffffc187,INK,v -> mute());
         stop.setVisibility(View.GONE);
-        power = button(lower, "", 0xffffe5c7, INK, v -> powerAction());
-        power.setVisibility(View.GONE);
+        stop.setLayoutParams(new LinearLayout.LayoutParams(0,-1,1));
+        power = button(actions,"电脑关机",0xffedf2fc,INK,v -> powerAction());
+        LinearLayout.LayoutParams control = new LinearLayout.LayoutParams(0,-1,1);
+        control.leftMargin = dp(8);
+        power.setLayoutParams(control);
         setContentView(page);
     }
     private void powerAction() {
         PowerLink link = ReceiverService.POWER;
         long now = SystemClock.elapsedRealtime();
         PowerLink.View offer = link.view(now);
-        if (offer.label.isEmpty() || !ReceiverService.enabled || !offer.id.equals(power.getTag())) return;
+        if (offer.label.isEmpty() || !ReceiverService.enabled) {
+            new AlertDialog.Builder(this).setTitle("如何从手机关机")
+                    .setMessage("在电脑的「设置 → 手机请求关机」中授权一次，并保持手机接收开启。\n\n"
+                            + "收到新的任务提醒、本机 Codex 任务结束且窗口检查通过后，按钮会显示授权码。"
+                            + "请自行确认其他 AI 已结束、文件已保存。倒计时内可在这里取消。")
+                    .setPositiveButton("知道了",null).show();
+            return;
+        }
+        if (!offer.id.equals(power.getTag())) return;
         if (offer.pending) {
             link.cancel(offer.id, now);
+            Toast.makeText(this,"已请求取消，等待电脑确认",Toast.LENGTH_SHORT).show();
             return;
         }
         new AlertDialog.Builder(this)
                 .setTitle("确认请求电脑关机？")
                 .setMessage("电脑授权码  " + offer.id.substring(0, 6)
-                        + "\n\n请确认任务已完成，所有文档均已保存并关闭。SLD 无法替你保存文件。"
+                        + "\n\n请确认其他 AI 和后台任务也已结束。SLD 只检查本机 Codex，无法替你保存文件。请自行保存并关闭文档。"
                         + "检查通过后电脑将倒计时 60 秒，两端均可取消。")
                 .setPositiveButton("确认请求", (d,w) -> {
                     if (!ReceiverService.enabled || getSystemService(KeyguardManager.class).isDeviceLocked()
                             || !link.request(offer.id, SystemClock.elapsedRealtime()))
                         Toast.makeText(this, "授权已失效，请核对电脑状态", Toast.LENGTH_LONG).show();
                 })
-                .setNegativeButton("取消", null).show();
+                .setNeutralButton("撤销授权",(d,w) -> link.cancel(offer.id,SystemClock.elapsedRealtime()))
+                .setNegativeButton("返回", null).show();
     }
     private void menu(View anchor) {
         PopupMenu m = new PopupMenu(this,anchor);
@@ -247,6 +271,7 @@ public final class MainActivity extends Activity {
                     .setMessage("仅在更换电脑或配对码泄露时使用。所有电脑都需要重新配对。")
                     .setPositiveButton("重置",(d,w) -> {
                         cancelPair();
+                        ReceiverService.PEER.clear();
                         ReceiverService.POWER.reset();
                         prefs.edit().putString("key",Protocol.newKey()).remove("last").remove("history")
                                 .remove("popupTitle").remove("popupBody").apply();
@@ -312,10 +337,6 @@ public final class MainActivity extends Activity {
             if (state != displayed) {
                 displayed = state;
                 top.setBackground(box(state.background, 24));
-                badge.setTextColor(state.accent);
-                badge.setText(state == Reception.READY ? "●   在线    /    局域网直连"
-                        : state == Reception.OFF ? "Ⅱ   已暂停    /    不接收提醒"
-                        : state == Reception.BLOCKED ? "！   通知受限" : "◷   正在连接");
                 status.setText(state.title);
                 address.setTextColor(state.accent);
                 toggle.setText(state.action);
@@ -323,18 +344,40 @@ public final class MainActivity extends Activity {
                 toggle.setTextColor(state.background);
                 toggle.setTypeface(Typeface.DEFAULT_BOLD);
             }
-            address.setText(state == Reception.READY ? "手机 IP   "+ip : state.detail);
-            PowerLink.View offer = ReceiverService.POWER.view(SystemClock.elapsedRealtime());
-            boolean showPower = enabled && !offer.label.isEmpty() && (!ReceiverService.ringing || offer.pending);
-            power.setVisibility(showPower ? View.VISIBLE : View.GONE);
-            power.setTag(offer.id);
-            power.setText(offer.label);
-            if (showPower && power.isActivated() != offer.pending) {
-                power.setActivated(offer.pending);
-                power.setBackground(box(offer.pending ? 0xffffc187 : 0xffffe5c7, 14));
+            long now = SystemClock.elapsedRealtime();
+            if (!running && now >= nextWifiCheck) {
+                nextWifiCheck = now + 3000;
+                try {
+                    java.net.InetAddress wifi = ReceiverService.wifi(MainActivity.this);
+                    idleIp = wifi == null ? "" : wifi.getHostAddress();
+                } catch (RuntimeException unavailable) { idleIp = ""; }
             }
-            stop.setVisibility(ReceiverService.ringing && !showPower ? View.VISIBLE : View.GONE);
+            if (running) nextWifiCheck = 0;
+            String phoneIp = running ? ip : idleIp;
+            String computer = enabled ? ReceiverService.PEER.current(ip,now) : "";
+            String connection = !computer.isEmpty() ? "●  电脑已连接    "+computer :
+                    state == Reception.READY ? "○  等待电脑连接" : state.detail;
+            badge.setTextColor(computer.isEmpty() && state == Reception.READY ? 0xffffdf9e : state.accent);
+            if (!connection.contentEquals(badge.getText())) badge.setText(connection);
+            String local = "手机 IP    "+(phoneIp.isEmpty() ? "—" : phoneIp);
+            if (!local.contentEquals(address.getText())) address.setText(local);
+            PowerLink.View offer = ReceiverService.POWER.view(now);
+            boolean showPower = enabled && !offer.label.isEmpty();
+            power.setTag(offer.id);
+            String captionPower = showPower ? offer.label : "电脑关机";
+            if (!captionPower.contentEquals(power.getText())) {
+                power.setText(captionPower);
+                power.setTextColor(offer.pending ? WHITE : INK);
+                power.setBackground(box(offer.pending ? 0xffab3340 : showPower ? 0xffffe5c7 : 0xffedf2fc,14));
+            }
+            stop.setVisibility(ReceiverService.ringing ? View.VISIBLE : View.GONE);
             quick.setVisibility(ReceiverService.ringing || showPower ? View.GONE : View.VISIBLE);
+            LinearLayout.LayoutParams control = (LinearLayout.LayoutParams)power.getLayoutParams();
+            int gap = showPower && !ReceiverService.ringing ? 0 : dp(8);
+            if (control.leftMargin != gap) {
+                control.leftMargin = gap;
+                power.setLayoutParams(control);
+            }
             String info = ReceiverService.error;
             if (info.isEmpty()) info = offer.message;
             if (info.isEmpty()) info = ReceiverService.pairingNote();
@@ -354,6 +397,7 @@ public final class MainActivity extends Activity {
     };
     @Override protected void onResume() {
         super.onResume();
+        nextWifiCheck = 0;
         updates.automatic();
         // Pre-0.7 versions saved successful pairing/alert history but no receive switch.
         if (!ReceiverService.enabled && Reception.resume(prefs.contains("receive"),

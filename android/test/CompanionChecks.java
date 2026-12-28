@@ -39,6 +39,11 @@ public final class CompanionChecks {
         countdown[33] = 60;
         end[32] = PowerLink.CLOSED;
         end[34] = 3;
+        require(link.poll(offer, 10) == PowerLink.IDLE);
+        link.cancel(link.view(15).id,20);
+        require(!link.request(link.view(25).id,30));
+        require(link.poll(offer, 35) == PowerLink.CANCEL);
+        link.reset();
         require(link.poll(countdown, 50) == PowerLink.CANCEL);
         require(link.poll(offer, 100) == PowerLink.IDLE);
         String id = link.view(120).id;
@@ -119,6 +124,15 @@ public final class CompanionChecks {
         for (int i=0;i<35;i++) history = RecentHistory.append(history,"Task "+i,"Silent");
         require(history.split("\n").length==30 && history.startsWith("Task 5\t")
                 && history.endsWith("Task 34\tSilent"));
+        Reception.Peer peer = new Reception.Peer();
+        require(peer.current("a",0).isEmpty());
+        peer.record("a","desktop",5);
+        require(peer.current("a",5000).equals("desktop"));
+        require(peer.current("b",6000).isEmpty());
+        require(peer.current("a",15006).isEmpty());
+        peer.record("b","other",16000);
+        peer.clear();
+        require(peer.current("b",16001).isEmpty());
         updates();
         prompts();
         if (args.length > 0 && args[0].equals("public")) {

@@ -24,6 +24,23 @@ enum Reception {
         return connected ? READY : WAITING;
     }
 
+    /** Only authenticated desktop heartbeat probes refresh this volatile indicator. */
+    static final class Peer {
+        private String local = "", remote = "";
+        private long seen;
+        synchronized void record(String local, String remote, long now) {
+            this.local = local;
+            this.remote = remote;
+            seen = now;
+        }
+        synchronized String current(String ip, long now) {
+            return !ip.isEmpty() && local.equals(ip) && now >= seen && now-seen <= 15000 ? remote : "";
+        }
+        synchronized void clear() {
+            local = remote = "";
+        }
+    }
+
     static boolean resume(boolean hasSetting, boolean saved, boolean previousUse, boolean permission) {
         return permission && (hasSetting ? saved : previousUse);
     }
