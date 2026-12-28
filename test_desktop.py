@@ -115,7 +115,12 @@ class DesktopTest(Isolated):
         self.assertFalse(sld.hook_seen())
         self.app.hook_help()
         win = next(w for w in self.root.winfo_children() if isinstance(w,tk.Toplevel))
-        words = " ".join(w["text"] for w in win.winfo_children() if isinstance(w,tk.Label))
+        def texts(widget):
+            if isinstance(widget,tk.Label):
+                yield widget["text"]
+            for child in widget.winfo_children():
+                yield from texts(child)
+        words = " ".join(texts(win))
         self.assertIn("PowerShell", words)
         self.assertIn(sld.hook_command(), words)
         self.assertIn("/hooks", words)
@@ -142,6 +147,52 @@ class DesktopTest(Isolated):
         self.assertFalse(app.expanded)
         self.assertFalse(sld.settings()["projects"]["b"]["enabled"])
         self.assertIn("开启  1",app.enabled["text"])
+
+    def test_bulk_level_help_and_silent_connection(self):
+        app = self.app
+        app.cfg["projects"]["chatgpt:x"] = dict(name="List",roots=[],level=0,count=0,enabled=False)
+        app.set_all(False)
+        self.assertFalse(any(p["enabled"] for p in sld.settings()["projects"].values()))
+        app.set_all(True)
+        saved = sld.settings()["projects"]
+        self.assertTrue(saved["a"]["enabled"] and saved["b"]["enabled"])
+        self.assertFalse(saved["chatgpt:x"]["enabled"])
+        self.assertEqual(saved["b"]["level"],5)
+        app.level_help.show()
+        self.assertIn("30 秒"," ".join(w["text"] for w in app.level_help.popup.winfo_children()))
+        app.level_help.hide()
+        self.assertIsNone(app.level_help.popup)
+        self.assertEqual(app.trial["text"],"测试连接")
+        with patch.object(app.monitor, "check", return_value=(self.old,"online")), patch("sld.publish") as publish:
+            app.trial.invoke()
+            app.results.get(timeout=3)()
+            publish.assert_not_called()
+            self.assertIn("连接正常",app.feedback["text"])
+
+    def test_auto_requires_live_selection_and_explicit_consent(self):
+        target = ("thread","turn","local")
+        with patch("watch.active_turns",return_value=[("Demo",target)]) as active, patch("power.Session") as session:
+            self.app.authorize(True)
+            win = next(w for w in self.root.winfo_children() if isinstance(w,tk.Toplevel))
+            go = next(w for frame in win.winfo_children() for w in frame.winfo_children()
+                      if isinstance(w,tk.Button) and "本轮自动" in w["text"])
+            self.assertEqual(go["state"],"disabled")
+            check = next(w for w in win.winfo_children() if isinstance(w,tk.Checkbutton))
+            check.invoke()
+            active.return_value = []
+            with patch("desktop.messagebox.showwarning"):
+                go.invoke()
+            session.assert_not_called()
+            self.assertEqual(go["state"],"disabled")
+            active.return_value = [("Demo",target)]
+            next(w for frame in win.winfo_children() for w in frame.winfo_children()
+                 if isinstance(w,tk.Button) and w["text"]=="刷新").invoke()
+            check.invoke()
+            go.invoke()
+            session.assert_called_once_with(None, self.app.on_power, target=target)
+            self.app.on_watch("finished",dict(completed_at=123,session_id="thread",turn_id="turn"))
+            session.return_value.completed.assert_called_once_with(123,"thread","turn")
+            self.app.revoke()
 
     def test_timeout_and_replacement(self):
         msg = self.app.flash

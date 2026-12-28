@@ -2,6 +2,7 @@
 import ctypes
 import queue
 import sys
+import struct
 import ssl
 import threading
 import time
@@ -10,6 +11,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import pairing
 import power
+import safety
 import sld
 import tray
 import watch
@@ -30,6 +32,54 @@ def button(parent, text, action, primary=False):
                      bg=BLUE if primary else SOFT, fg="white" if primary else BLUE,
                      activebackground="#cedbff", activeforeground=INK, cursor="hand2",
                      relief="flat", bd=0, padx=12, pady=5)
+
+
+def icon_frame(root, path, size):
+    """Pick a native PNG frame from the same ICO used by Explorer and the tray."""
+    data = path.read_bytes()
+    count = int.from_bytes(data[4:6], "little")
+    frames = [struct.unpack_from("<B7xII", data, 6+i*16) for i in range(count)]
+    _, n, offset = min(frames, key=lambda f: abs((f[0] or 256)-size))
+    return tk.PhotoImage(master=root, data=data[offset:offset+n], format="png")
+
+
+class LevelHelp:
+    def __init__(self, parent):
+        self.anchor = label(parent, "?", 11, BLUE, True, cursor="question_arrow", takefocus=True)
+        self.anchor.config(font=("Segoe UI", 10, "bold"), width=2, bg="#f5f8ff")
+        self.anchor.pack(side="left", padx=(5,0))
+        self.popup = None
+        for event in ("<Enter>", "<FocusIn>", "<Button-1>"):
+            self.anchor.bind(event, self.show)
+        for event in ("<Leave>", "<FocusOut>", "<Escape>", "<Unmap>"):
+            self.anchor.bind(event, self.hide)
+
+    def show(self, event=None):
+        if self.popup:
+            return
+        win = self.popup = tk.Toplevel(self.anchor, bg=INK, padx=14, pady=10)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        for i, (name, detail) in enumerate((
+                ("自动", "近 7 天对话数决定强度"),
+                ("", "0–2 普通，3–7 高，8 起紧急"),
+                ("静默", "仅在通知栏显示"),
+                ("普通", "系统通知音和提示"),
+                ("高", "高优先级通知并振动"),
+                ("紧急", "振动并播放闹钟铃声，最长 30 秒"))):
+            label(win,name,9,"#bbd9ff",True).grid(row=i,column=0,sticky="w",padx=(0,9))
+            label(win,detail,9,"white").grid(row=i,column=1,sticky="w",pady=1)
+        win.update_idletasks()
+        x = self.anchor.winfo_rootx()-win.winfo_reqwidth()//2
+        y = self.anchor.winfo_rooty()+self.anchor.winfo_height()+4
+        if y+win.winfo_reqheight()>win.winfo_screenheight():
+            y = self.anchor.winfo_rooty()-win.winfo_reqheight()-4
+        win.geometry(f"+{max(0,min(x,win.winfo_screenwidth()-win.winfo_reqwidth()))}+{max(0,y)}")
+
+    def hide(self, event=None):
+        if self.popup:
+            self.popup.destroy()
+            self.popup = None
 
 
 class Message:
@@ -82,22 +132,22 @@ class App:
         settings.pack(side="right")
         self.status = label(head, self.listener, 9, "#d1dcf6")
         self.status.pack(side="right", padx=14)
-        logo = tk.Canvas(head, bg=INK, width=35, height=35, highlightthickness=0)
-        logo.pack(side="left", padx=(0, 10))
-        logo.create_oval(2, 4, 32, 34, fill="#b7dbff", outline="")
-        logo.create_oval(10, -2, 34, 23, fill=INK, outline="")
-        logo.create_polygon(26, 1, 28, 7, 34, 9, 28, 11, 26, 17, 24, 11, 18, 9, 24, 7,
-                            fill="#fdbe76", outline="")
+        if self.icon.is_file():
+            self.brand = icon_frame(root, self.icon, round(36*root.winfo_fpixels("1i")/96))
+            tk.Label(head, image=self.brand, bg=INK, bd=0).pack(side="left",padx=(0,10))
         label(head, "Sleep Like DaVinci", 16, "white", True).pack(side="left")
 
         self.power_bar = tk.Frame(root, bg="#fff0d9", padx=18, pady=6)
         self.power_status = label(self.power_bar, "", 10, "#894208", True)
-        self.power_status.pack(side="left")
+        self.power_status.config(width=1, anchor="w")
         self.cancel_button = button(self.power_bar, "撤销授权", self.revoke)
         self.cancel_button.pack(side="right")
+        self.check_button = button(self.power_bar, "检查窗口", self.check_windows)
+        self.check_button.pack(side="right", padx=6)
+        self.power_status.pack(side="left", fill="x", expand=True)
         self.phone = tk.Frame(root, bg="white", padx=16, pady=12)
         self.phone.pack(fill="x", padx=18, pady=(16, 0))
-        self.trial = button(self.phone, "紧急试听", lambda: self.test(5), True)
+        self.trial = button(self.phone, "测试连接", lambda: self.test(0), True)
         self.trial.pack(side="right")
         self.upgrade = button(self.phone, "更新手机端", self.update_phone)
         self.upgrade.pack(side="right", padx=8)
@@ -129,8 +179,19 @@ class App:
         self.heading = tk.Frame(table, bg="#e1e8f5", padx=14, pady=6)
         self.heading.pack(fill="x")
         self.columns(self.heading)
-        for i, title in enumerate(("项目名称", "近 7 天对话", "提醒强度", "通知")):
+        for i, title in enumerate(("项目名称", "近 7 天对话")):
             label(self.heading, title, 9, MUTED).grid(row=0, column=i, sticky="w" if not i else "")
+        strength = tk.Frame(self.heading,bg=self.heading["bg"])
+        strength.grid(row=0,column=2)
+        label(strength,"提醒强度",9,MUTED).pack(side="left")
+        self.level_help = LevelHelp(strength)
+        bulk = tk.Frame(self.heading,bg=self.heading["bg"])
+        bulk.grid(row=0,column=3)
+        label(bulk,"通知",9,MUTED).pack(side="left")
+        for title, state in (("全开",True),("全关",False)):
+            control = button(bulk,title,lambda value=state:self.set_all(value))
+            control.config(font=(FONT,9),padx=4,pady=1,bg="white")
+            control.pack(side="left",padx=(4,0))
         self.scroll.pack(fill="both", expand=True)
         self.rows = tk.Frame(self.scroll, bg="white")
         win = self.scroll.create_window(0, 0, window=self.rows, anchor="nw")
@@ -160,7 +221,7 @@ class App:
     def columns(self, frame):
         scale = self.root.winfo_fpixels("1i") / 96
         frame.columnconfigure(0, weight=1)
-        for i, width in enumerate((106, 142, 86), start=1):
+        for i, width in enumerate((100, 132, 120), start=1):
             frame.columnconfigure(i, minsize=round(width*scale))
 
     def close(self, event):
@@ -262,11 +323,15 @@ class App:
         def separate():
             tk.Frame(win, bg=BG, height=1).pack(fill="x", pady=14)
 
-        section("手机请求关机", "每次离开前单独授权，最长 8 小时。完成任务后可在手机上申请关机。")
+        section("任务结束后关机", "每次只授权一次，最长 8 小时。可先授权，关机前仍有工作窗口会取消。")
+        modes = tk.Frame(win, bg="white")
+        modes.pack(fill="x")
         if self.power:
-            button(win, "撤销本次授权", lambda: (win.destroy(), self.revoke())).pack(anchor="w")
+            button(modes, "撤销本次授权", lambda: (win.destroy(), self.revoke())).pack(side="left")
         else:
-            button(win, "授权一次…", lambda: (win.destroy(), self.authorize())).pack(anchor="w")
+            button(modes, "手机确认…", lambda: (win.destroy(), self.authorize())).pack(side="left")
+            button(modes, "本轮结束自动关机…", lambda: (win.destroy(), self.authorize(True))).pack(side="left",padx=6)
+        button(modes, "检查窗口", lambda: self.check_windows(win)).pack(side="right")
         separate()
         section("完全退出后仍提醒  ·  可选", "平时最小化到托盘即可，无需设置。只有退出 SLD 进程后还要提醒，才需要在 Codex 中授权。")
         hook = tk.Frame(win, bg="white")
@@ -293,26 +358,38 @@ class App:
         except (OSError, ValueError, AttributeError):
             label(hook, "Codex 配置暂不可读", 10, WARN).pack(anchor="w")
         separate()
-        section("本地项目", "自动读取 Codex。可导入包含项目名称和更新时间的 ChatGPT 项目清单，仅用于展示。")
-        button(win, "导入项目清单…", lambda: (win.destroy(), self.import_list())).pack(anchor="w")
+        section("铃声测试", "按手机闹钟音量播放，最长 30 秒。")
+        button(win, "测试响铃", lambda: (win.destroy(), self.test(5))).pack(anchor="w")
         separate()
-        section("自动提醒强度", "按近 7 天的活跃对话数调整。1–2 个为普通，3–7 个为高，8 个及以上为紧急。紧急响铃最长 30 秒。")
-        button(win, "完成", win.destroy, True).pack(anchor="e")
+        section("导入 ChatGPT 项目名称  ·  可选", "Codex 项目会自动显示。若有自行整理的 JSON 文件，可导入名称和更新时间供查看，不会同步对话或发送提醒。")
+        bottom = tk.Frame(win, bg="white")
+        bottom.pack(fill="x")
+        button(bottom, "选择 JSON 文件…", lambda: (win.destroy(), self.import_list())).pack(side="left")
+        button(bottom, "完成", win.destroy, True).pack(side="right")
         self.center(win)
 
     def hook_help(self):
         win = self.dialog("完全退出后的提醒")
-        width = round(420*self.root.winfo_fpixels("1i")/96)
-        def paragraph(text, color=MUTED):
-            label(win, text, 10, color, justify="left", wraplength=width).pack(anchor="w", pady=(0, 9))
-        label(win, "确认 Codex 可以调用 SLD", 13, INK, True).pack(anchor="w", pady=(0, 10))
-        paragraph("只想最小化？直接关闭这份说明即可。托盘监听不需要授权。", BLUE)
-        paragraph("1   打开 Windows 开始菜单，搜索并打开 PowerShell。输入 codex 并回车。若提示找不到命令，可以只用托盘模式。")
-        paragraph("2   等 Codex 启动后，在它的输入框里输入 /hooks 并回车。找到 Stop 下来自用户配置的 SLD 命令。")
-        paragraph("3   逐字核对下面的命令。仅在完全一致时选择信任（Trust）。找不到对应项或命令不同，请勿授权。")
-        command = sld.hook_command()
-        paragraph(command or "没有找到对应配置。", INK)
-        paragraph("4   重启 Codex，开启一个项目的提醒，发一条简短请求。完成后重新打开 SLD 设置，看到「已收到调用」表示独立命令运行过。")
+        width = round(456*self.root.winfo_fpixels("1i")/96)
+        label(win, "确认 Codex 可以调用 SLD", 13, INK, True).pack(anchor="w")
+        label(win, "只需托盘监听？直接关闭此窗口即可。", 10, BLUE).pack(anchor="w", pady=(3,10))
+        def step(number, title, body):
+            row = tk.Frame(win,bg="white")
+            row.pack(fill="x", pady=(3,9))
+            marker = label(row, str(number),10,BLUE,True,width=2)
+            marker.config(bg=SOFT)
+            marker.grid(row=0,column=0,sticky="nw",padx=(0,9))
+            label(row,title,10,INK,True).grid(row=0,column=1,sticky="w")
+            # A separate number column keeps wrapped lines aligned at all DPI settings.
+            label(row,body,9,MUTED,justify="left",wraplength=width).grid(row=1,column=1,sticky="w")
+        step(1,"启动 Codex","在开始菜单打开 PowerShell，输入 codex 并回车。\n若找不到命令，可以继续使用托盘模式。")
+        step(2,"查找 SLD","在 Codex 输入框内输入 /hooks，按回车。\n展开 Stop，找到用户配置中的 SLD 命令。")
+        step(3,"核对本机命令","路径由当前 Windows 用户目录生成。\n仅在整条命令一致时选择信任（Trust）。")
+        command = label(win,sld.hook_command() or "没有找到对应配置。",10,INK,
+                        wraplength=width,justify="left",anchor="w",padx=10,pady=8)
+        command.config(bg=BG,font=("Consolas",10))
+        command.pack(fill="x",pady=(0,10))
+        step(4,"重启并验证","重启 Codex，在已开启提醒的项目发一条请求。\n完成后重新打开设置，查看是否显示「已收到调用」。")
         actions = tk.Frame(win, bg="white")
         actions.pack(fill="x")
         def copy():
@@ -324,40 +401,89 @@ class App:
         button(actions, "关闭", win.destroy, True).pack(side="right")
         self.center(win)
 
-    def authorize(self):
-        device = sld.phone()
-        if not device or self.busy:
+    def check_windows(self, parent=None):
+        try:
+            safety.check_desktop()
+        except safety.Blocked as exc:
+            if self.power:
+                self.check_button.config(text="有阻碍 · 查看",fg=WARN)
+            reason = safety.REASONS[exc.reason]
+            if exc.detail:
+                names = exc.detail.split("、")
+                reason += "\n\n" + "\n".join("  •  " + name for name in names)
+                reason += "\n\n保存并正常关闭这些窗口后可再次检查。"
+            messagebox.showwarning("当前会阻止关机", reason, parent=parent or self.root)
+        else:
+            self.check_button.config(text="检查窗口",fg=BLUE)
+            messagebox.showinfo("窗口检查", "未发现阻碍关机的窗口。请自行确认所有工作已保存。", parent=parent or self.root)
+
+    def authorize(self, automatic=False):
+        device = None if automatic else sld.phone()
+        if not automatic and (not device or self.busy):
             self.flash.show("请先完成手机配对。", WARN)
             return
         if self.power:
             return
-        win = self.dialog("本次允许手机请求关机")
+        win = self.dialog("本轮结束自动关机" if automatic else "本次允许手机请求关机")
         label(win, "离开电脑前请先保存工作", 13, INK, True).pack(anchor="w")
-        detail = ("请关闭文档、编辑器和其他任务，只保留 Codex 与 SLD。"
-                  "Windows 无法验证所有程序的保存状态，SLD 也无法替你保存文件。\n\n"
-                  "收到新任务完成提醒后，手机需再次确认。电脑将检查工作窗口及任务状态，"
-                  "倒计时 60 秒，两端均可取消。断线、检查失败或发现风险时停止。")
-        label(win, detail, 10, MUTED, wraplength=int(390*self.root.winfo_fpixels("1i")/96),
-              justify="left").pack(anchor="w", pady=(10, 14))
+        width = int(390*self.root.winfo_fpixels("1i")/96)
+        mode = ("仅限下方选中的这一轮。收到结束事件后无需手机确认，即使回复只是澄清或报告失败，也会尝试关机。"
+                if automatic else "新任务提醒送达后，需在手机上确认关机。倒计时期间也可以通过手机取消。")
+        detail = ("请关闭文档、编辑器和其他任务。SLD 无法验证所有应用的保存状态，也无法替你保存文件。\n\n"
+                  + mode + "检查通过后，电脑会倒计时 60 秒，期间可取消。")
+        label(win, detail, 10, MUTED, wraplength=width, justify="left").pack(anchor="w", pady=(10,14))
         checked = tk.BooleanVar(win)
+        choices = []
+        def enable():
+            valid = not automatic or selector.current() >= 0
+            action.config(state="normal" if checked.get() and valid else "disabled")
+        if automatic:
+            label(win,"正在运行的 Codex 任务   ·   最近活动时间   ·   轮次尾号",9,MUTED).pack(anchor="w")
+            row = tk.Frame(win,bg="white")
+            row.pack(fill="x",pady=(5,12))
+            selector = ttk.Combobox(row, state="readonly", font=(FONT,10), width=38)
+            selector.pack(side="left",fill="x",expand=True)
+            def reset(event=None):
+                checked.set(False)
+                enable()
+            def refresh():
+                choices[:] = watch.active_turns(self.cfg)
+                selector.configure(values=[item[0] for item in choices])
+                selector.set("请选择正在运行的一轮" if choices else "未找到运行中的任务，请启动后刷新")
+                if len(choices) == 1:
+                    selector.current(0)
+                reset()
+            selector.bind("<<ComboboxSelected>>",reset)
+            button(row, "刷新", refresh).pack(side="right",padx=(5,0))
         confirm = tk.Checkbutton(win, text="我已保存并关闭文档，确认没有其他工作要保留", variable=checked,
-                                 bg="white", fg=INK, anchor="w", activebackground="white",
-                                 command=lambda: action.config(state="normal" if checked.get() else "disabled"))
+                                 bg="white", fg=INK, anchor="w", activebackground="white", command=enable)
         confirm.pack(anchor="w")
         actions = tk.Frame(win, bg="white")
         actions.pack(fill="x", pady=(16, 0))
 
         def grant():
-            if not checked.get() or self.power or device != sld.phone():
+            if not checked.get() or self.power or (not automatic and device != sld.phone()):
                 return
+            target = None
+            if automatic:
+                if selector.current() < 0:
+                    return
+                target = choices[selector.current()][1]
+                if not any(t == target for _, t in watch.active_turns(self.cfg)):
+                    refresh()
+                    messagebox.showwarning("任务已变化", "原轮次已结束或不可用，请重新选择。", parent=win)
+                    return
             win.destroy()
-            self.power = power.Session(device, self.on_power)
+            self.power = power.Session(device, self.on_power, target=target)
             self.power_bar.pack(fill="x", before=self.phone)
-            self.power_status.config(text="关机授权已开启，等待下一次任务完成")
+            self.power_status.config(text="正在检查关机条件…")
+            self.check_button.config(text="检查窗口", fg=BLUE)
             self.cancel_button.config(text="撤销授权")
             self.power.start()
         button(actions, "取消", win.destroy).pack(side="left")
-        action = button(actions, "本次允许 · 8 小时内", grant, True)
+        action = button(actions, "本轮自动关机 · 8 小时内" if automatic else "本次允许 · 8 小时内", grant, True)
+        if automatic:
+            refresh()
         action.config(state="disabled")
         action.pack(side="right")
         self.center(win)
@@ -380,7 +506,11 @@ class App:
                 self.power_bar.pack_forget()
                 self.flash.show(text, WARN, 8000)
             else:
+                if state == "armed" and session.warning:
+                    self.check_button.config(text="有阻碍 · 查看", fg=WARN)
+                    self.flash.show("已授权。请在任务结束前点击「有阻碍 · 查看」，保存并关闭列出的窗口。", WARN, 9000)
                 if state == "countdown":
+                    self.check_button.config(text="检查窗口", fg=BLUE)
                     if self.hidden:
                         self.restore()
                     self.cancel_button.config(text="取消关机")
@@ -390,6 +520,11 @@ class App:
     def on_watch(self, state, text):
         if state == "phone":
             self.results.put(lambda: self.phone_sample(*text))
+            return
+        if state == "finished":
+            session = self.power
+            if session and session.target:
+                session.completed(text["completed_at"], text["session_id"], text["turn_id"])
             return
         if state == "completion":
             session = self.power
@@ -646,6 +781,18 @@ class App:
         sld.save(sld.SETTINGS, self.cfg)
         self.summary()
 
+    @staticmethod
+    def can_notify(key, project):
+        return not key.startswith("chatgpt:") and bool(project["roots"] or project.get("assigned"))
+
+    def set_all(self, enabled):
+        updates = {key: dict(p, enabled=enabled) if not enabled or self.can_notify(key, p) else p
+                   for key, p in self.cfg["projects"].items()}
+        sld.save(sld.SETTINGS, dict(self.cfg, projects=updates))
+        self.cfg["projects"] = updates
+        self.render()
+        self.flash.show("所有可提醒项目已开启，含折叠项目。" if enabled else "所有项目已关闭提醒。")
+
     def summary(self):
         projects = self.cfg["projects"]
         n = sum(p["enabled"] for p in projects.values())
@@ -711,7 +858,7 @@ class App:
                 p = current()
                 on = p["enabled"]
                 switch.config(text="已开启" if on else "已关闭", bg=BLUE if on else BG,
-                              fg="white" if on else MUTED, state="normal" if p["roots"] or p.get("assigned") else "disabled")
+                              fg="white" if on else MUTED, state="normal" if on or self.can_notify(key,p) else "disabled")
             switch = button(line, "", toggle)
             switch.config(padx=9, pady=4)
             switch.grid(row=0, column=3)
@@ -780,9 +927,19 @@ class App:
                 if apk:
                     sld.publish(sld.phone(), 2, 3, apk.read_bytes())
                     result = "手机已接收。如有新版，请点手机右上角更新图标确认安装。"
+                elif level == 0:
+                    device = sld.phone()
+                    if not device:
+                        raise ValueError("请先配对 Android 手机。")
+                    device, state = self.monitor.check(device)
+                    if state == "offline":
+                        raise ConnectionError("未连接。请在手机开启接收并检查 Wi-Fi。")
+                    if state == "blocked":
+                        raise ConnectionError("已连接，请在系统设置中允许手机通知。")
+                    result = "连接正常，已收到手机回执。"
                 else:
                     sld.publish(sld.phone(), level)
-                    result = "手机已收到紧急试听。"
+                    result = "手机已收到响铃测试。"
             except Exception as exc:
                 failed = True
                 result = self.error(exc)

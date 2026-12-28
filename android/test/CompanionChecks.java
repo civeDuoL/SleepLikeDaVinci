@@ -112,6 +112,13 @@ public final class CompanionChecks {
         require(Reception.state(true,true,true)==Reception.READY);
         require(Reception.state(true,true,false)==Reception.BLOCKED);
         require(Reception.READY.background != Reception.OFF.background);
+        String history = RecentHistory.migrate("旧记录");
+        require(RecentHistory.migrate("07:12 SLD 测试通知").isEmpty());
+        history = RecentHistory.append(history,"一\n二\t三","10:00 · 普通");
+        require(history.equals("旧记录\t旧版提醒\n一 二 三\t10:00 · 普通"));
+        for (int i=0;i<35;i++) history = RecentHistory.append(history,"Task "+i,"Silent");
+        require(history.split("\n").length==30 && history.startsWith("Task 5\t")
+                && history.endsWith("Task 34\tSilent"));
         updates();
         prompts();
         if (args.length > 0 && args[0].equals("public")) {

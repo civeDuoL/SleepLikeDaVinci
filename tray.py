@@ -42,6 +42,7 @@ if os.name == "nt":
     destroy = api(user, "DestroyWindow", w.BOOL, w.HWND)
     fallback = api(user, "DefWindowProcW", c.c_ssize_t, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
     taskbar = api(user, "RegisterWindowMessageW", w.UINT, w.LPCWSTR)("TaskbarCreated")
+    metric = api(user, "GetSystemMetrics", c.c_int, c.c_int)
     load_icon = api(user, "LoadImageW", w.HANDLE, w.HINSTANCE, w.LPCWSTR, w.UINT,
                     c.c_int, c.c_int, w.UINT)
     destroy_icon = api(user, "DestroyIcon", w.BOOL, w.HICON)
@@ -70,7 +71,7 @@ class Tray:
         self.registered = False
         self.visible = False
         try:
-            self.data.icon = load_icon(None, str(icon), 1, 32, 32, 0x10)
+            self.data.icon = load_icon(None, str(icon), 1, metric(49) or 16, metric(50) or 16, 0x10)
             if not self.data.icon:
                 raise c.WinError(c.get_last_error())
             cls = WindowClass(proc=self.proc, instance=instance, name=self.name)

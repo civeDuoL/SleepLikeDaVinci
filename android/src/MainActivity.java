@@ -16,7 +16,8 @@ public final class MainActivity extends Activity {
             WHITE = 0xffffffff, BLUE = 0xff3457c8;
     private final Handler main = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
-    private TextView status, address, last, badge;
+    private TextView status, address, last, badge, latest, heading;
+    private HistoryView history;
     private LinearLayout top;
     private Reception displayed;
     private Button toggle, quick, stop, power;
@@ -138,7 +139,19 @@ public final class MainActivity extends Activity {
             else startListening();
         });
         LinearLayout lower = panel(body,WHITE,true,wide);
-        text(lower,"最近提醒",14,SOFT);
+        LinearLayout title = new LinearLayout(this);
+        lower.addView(title,-1,dp(32));
+        heading = text(title,"最近提醒",14,SOFT);
+        heading.setLayoutParams(new LinearLayout.LayoutParams(0,-1,1));
+        heading.setOnClickListener(v -> {
+            if (!heading.getText().toString().startsWith("最近提醒"))
+                new AlertDialog.Builder(this).setMessage(heading.getText()).setPositiveButton("关闭",null).show();
+        });
+        latest = text(title,"回到最新",13,BLUE);
+        latest.setLayoutParams(new LinearLayout.LayoutParams(-2,-1));
+        latest.setOnClickListener(v -> history.latest());
+        history = new HistoryView(this);
+        lower.addView(history,new LinearLayout.LayoutParams(-1,0,1));
         last = text(lower,"",17,INK);
         last.setSingleLine(false);
         last.setMaxLines(3);
@@ -221,13 +234,22 @@ public final class MainActivity extends Activity {
                     }).show();
             return true;
         });
+        m.getMenu().add("清空最近提醒").setOnMenuItemClickListener(v -> {
+            new AlertDialog.Builder(this).setTitle("清空本机提醒记录？")
+                    .setMessage("清空后无法恢复，不影响配对和接收。")
+                    .setPositiveButton("清空",(d,w) -> prefs.edit().remove("last").remove("history")
+                            .remove("popupTitle").remove("popupBody").apply())
+                    .setNegativeButton("取消",null).show();
+            return true;
+        });
         m.getMenu().add("重置配对码").setOnMenuItemClickListener(v -> {
             new AlertDialog.Builder(this).setTitle("断开原有配对？")
                     .setMessage("仅在更换电脑或配对码泄露时使用。所有电脑都需要重新配对。")
                     .setPositiveButton("重置",(d,w) -> {
                         cancelPair();
                         ReceiverService.POWER.reset();
-                        prefs.edit().putString("key",Protocol.newKey()).remove("last").apply();
+                        prefs.edit().putString("key",Protocol.newKey()).remove("last").remove("history")
+                                .remove("popupTitle").remove("popupBody").apply();
                     }).setNegativeButton("取消",null).show();
             return true;
         });
@@ -316,9 +338,16 @@ public final class MainActivity extends Activity {
             String info = ReceiverService.error;
             if (info.isEmpty()) info = offer.message;
             if (info.isEmpty()) info = ReceiverService.pairingNote();
-            if (info.isEmpty()) info = prefs.getString("last",
-                    running ? "等待电脑发来第一条提醒" : "连接同一 Wi-Fi 后开启接收");
-            last.setText(info);
+            String records = prefs.getString("history",RecentHistory.migrate(prefs.getString("last","")));
+            boolean empty = records.isEmpty();
+            history.setVisibility(empty ? View.GONE : View.VISIBLE);
+            history.render(records);
+            last.setVisibility(empty ? View.VISIBLE : View.GONE);
+            latest.setVisibility(records.contains("\n") ? View.VISIBLE : View.GONE);
+            String caption = empty || info.isEmpty() ? "最近提醒" : info;
+            if (!heading.getText().toString().equals(caption)) heading.setText(caption);
+            if (empty) last.setText(info.isEmpty() ?
+                    (running ? "等待电脑发来第一条提醒" : "连接同一 Wi-Fi 后开启接收") : info);
             showAlert();
             main.postDelayed(this, 400);
         }

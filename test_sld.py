@@ -366,7 +366,7 @@ class SLDTest(unittest.TestCase):
         self.assertEqual(len(app.rows.winfo_children()), 4)
         self.assertFalse(any(w.cget("text") == "试听" for row in app.rows.winfo_children()
                              for w in row.winfo_children() if isinstance(w,desktop.tk.Button)))
-        with patch("desktop.messagebox.showerror") as popup, patch("sld.publish", side_effect=ConnectionRefusedError):
+        with patch("desktop.messagebox.showerror") as popup, patch.object(app.monitor, "check", return_value=(self.device, "offline")):
             app.trial.invoke()
             app.results.get(timeout=3)()
             popup.assert_not_called()

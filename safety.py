@@ -29,10 +29,11 @@ REASONS = {
 class Blocked(Exception):
     def __init__(self, reason, detail=""):
         self.reason = reason
+        self.detail = detail
         super().__init__(REASONS[reason] + (" · " + detail if detail else ""))
 
 
-def last_event(path, *, subagent=False):
+def last_event(path, *, subagent=False, identify=False):
     """Read backwards, stop on a lifecycle boundary. Do not retain message content."""
     with path.open("rb") as stream:
         end = stream.seek(0, 2)
@@ -60,17 +61,26 @@ def last_event(path, *, subagent=False):
                 # A torn or unfamiliar new record must not be skipped to find an older completion.
                 item = json.loads(line)
                 if item["type"] != "event_msg":
-                    if item["type"] not in ("response_item", "session_meta", "compacted"):
+                    if item["type"] == "turn_context":
+                        if identify:
+                            continue
+                        raise Blocked(3)
+                    if item["type"] not in ("response_item", "session_meta", "compacted",
+                                             "token_usage_record", "world_state"):
                         raise Blocked(4)
                     continue
                 typ = item["payload"]["type"]
                 if typ in ("user_message", "turn_started"):
+                    if identify and typ == "user_message":
+                        continue
                     raise Blocked(3)
                 if typ == "thread_settings_applied":
                     settings_seen = True
                 else:
                     only_settings = False
                 if typ in ("task_started", "task_complete", "turn_aborted"):
+                    if identify:
+                        return typ, item["payload"].get("turn_id")
                     return typ
             end = start
         # Codex pre-creates child contexts with settings but no started turn.
@@ -209,7 +219,7 @@ def document_processes(kernel):
     if not handle or handle == c.c_void_p(-1).value:
         raise Blocked(5)
     try:
-        wps = set()
+        wps, editors = set(), set()
         item = Process(size=c.sizeof(Process))
         if not first(handle, c.byref(item)):
             raise Blocked(5)
@@ -217,20 +227,26 @@ def document_processes(kernel):
             if item.name.lower() in WPS_APPS:
                 wps.add(item.pid)
             if item.name.lower() in EDITORS:
-                raise Blocked(9, item.name)
+                editors.add(item.name)
             if not more(handle, c.byref(item)):
                 if c.get_last_error() != 18:  # ERROR_NO_MORE_FILES
                     raise Blocked(5)
                 break
-        return wps
+        return wps, editors
     finally:
         close(handle)
 
 
-def window_allowed(image, kind, title):
+def window_allowed(image, kind, title, style=0, extended=0):
     image = sld.normalize(image)
     exe = sld.ntpath.basename(image)
     win = sld.normalize(os.environ.get("SystemRoot", r"C:\Windows"))
+    # Exempt only the borderless, layered topmost SpeedBall tool overlay.
+    # A normal or minimized application window remains a blocker.
+    if (exe == "speedball.exe" and kind.startswith("HwndWrapper[SpeedBall.exe;;")
+            and style & 0x80000000 and not style & 0x20C00000
+            and extended & 0x80088 == 0x80088 and not extended & 0x40000):
+        return True
     if image == win+"\\explorer.exe":
         return kind in {"Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW",
                         "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland",
@@ -253,6 +269,7 @@ def open_windows(kernel, wps=()):
     user = c.WinDLL("user32", use_last_error=True)
     callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
     enum = _api(user, "EnumWindows", w.BOOL, callback, w.LPARAM)
+    window_style = _api(user, "GetWindowLongW", w.LONG, w.HWND, c.c_int)
     visible = _api(user, "IsWindowVisible", w.BOOL, w.HWND)
     get_pid = _api(user, "GetWindowThreadProcessId", w.DWORD, w.HWND, c.POINTER(w.DWORD))
     classname = _api(user, "GetClassNameW", c.c_int, w.HWND, w.LPWSTR, c.c_int)
@@ -294,7 +311,8 @@ def open_windows(kernel, wps=()):
                 if sld.ntpath.basename(buf.value).lower() == "codex.exe":
                     if not title(hwnd, text, len(text)):
                         raise Blocked(5)
-                if not window_allowed(buf.value, kind.value, text.value):
+                if not window_allowed(buf.value, kind.value, text.value,
+                                      window_style(hwnd, -16), window_style(hwnd, -20)):
                     name = sld.ntpath.basename(buf.value)
                     if name.lower() == "explorer.exe" and kind.value == "CabinetWClass":
                         name = "文件资源管理器窗口"
@@ -304,10 +322,13 @@ def open_windows(kernel, wps=()):
             return True
         except Exception as err:
             failures.append(err if isinstance(err, Blocked) else Blocked(5))
-            return False
+            return True
 
-    if not enum(check, 0) or failures:
-        raise failures[0] if failures else Blocked(5)
+    if not enum(check, 0):
+        raise Blocked(5)
+    if any(err.reason == 5 for err in failures):
+        raise Blocked(5)
+    return {err.detail for err in failures}
 
 
 def check_desktop():
@@ -316,7 +337,9 @@ def check_desktop():
     try:
         kernel = c.WinDLL("kernel32", use_last_error=True)
         other_users(kernel)
-        wps = document_processes(kernel)
-        open_windows(kernel, wps)
+        wps, editors = document_processes(kernel)
+        blockers = editors | open_windows(kernel, wps)
+        if blockers:
+            raise Blocked(9 if editors else 2, "、".join(sorted(blockers)))
     except (OSError, AttributeError, ValueError, c.ArgumentError) as exc:
         raise Blocked(5) from exc

@@ -225,7 +225,7 @@ public final class ReceiverService extends Service {
 
     private boolean deliver(int kind, int level, String project) {
         pairStatus = "";
-        String time = DateFormat.getTimeInstance().format(new Date());
+        String time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM).format(new Date());
         if (kind == 0) {
             pairingNote("配对成功，电脑已验证");
             return true;
@@ -244,8 +244,12 @@ public final class ReceiverService extends Service {
         }
         notifications.notify(project, 10+level, notice.build());
         boolean ok = level != 5 || ring();
-        SharedPreferences.Editor edit = prefs.edit().putString("last", time + "   " + title + " · " + LABELS[level]
-                + (ok ? "" : " · 无法播放铃声"));
+        SharedPreferences.Editor edit = prefs.edit();
+        if (kind == 2 || kind == 4) {
+            String old = prefs.getString("history",RecentHistory.migrate(prefs.getString("last","")));
+            edit.putString("history",RecentHistory.append(old, project.trim().isEmpty() ? "Codex" : project,
+                    time + " · " + LABELS[level] + (ok ? "" : " · 无法播放铃声"))).remove("last");
+        }
         if (level != 2) edit.putString("popupTitle", title).putString("popupBody", detail)
                 .putLong("popupSeq", prefs.getLong("popupSeq", 0)+1);
         edit.apply();

@@ -1,4 +1,4 @@
-"""One-use, opt-in phone request. No listening socket, command text or persisted grant."""
+"""One-use phone confirmation or a specific local turn. No stored grants."""
 import ctypes
 import hmac
 import math
@@ -54,8 +54,10 @@ def shutdown():
 
 
 class Session:
-    def __init__(self, device, report):
-        self.device = dict(device)
+    def __init__(self, device, report, *, target=None):
+        self.target = target
+        self.device = dict(device or {})
+        self.warning = ""
         self.report = report
         self.grant = secrets.token_bytes(16)
         self.code = self.grant[:3].hex().upper()
@@ -72,7 +74,11 @@ class Session:
     def start(self):
         threading.Thread(target=self._run, name="sld-shutdown", daemon=True).start()
 
-    def completed(self, stamp):
+    def completed(self, stamp, thread=None, turn=None):
+        if self.target and self.target[:2] != (thread, turn):
+            return
+        if not self.target and thread is not None:
+            return
         if self.armed < stamp <= time.time() and time.time()-stamp <= 120:
             self.until = time.monotonic() + AFTER_TASK
 
@@ -89,6 +95,8 @@ class Session:
             raise Blocked(1)
         if now-self.heartbeat > 5:
             raise Blocked(10)
+        if self.target:
+            return
         current = sld.phone()
         if not current or not hmac.compare_digest(current["code"], self.device["code"]):
             raise Blocked(6)
@@ -110,6 +118,11 @@ class Session:
         self._ensure()
         safety.check_desktop()
         tasks = self.checker.check()
+        if self.target:
+            thread, turn, path = self.target
+            if thread not in tasks or tasks[thread][0] != path or (
+                    safety.last_event(Path(path), identify=True) != ("task_complete", turn)):
+                raise Blocked(7)
         if baseline is not None and baseline != tasks:
             raise Blocked(7)
         self._ensure()
@@ -123,20 +136,23 @@ class Session:
         while True:
             now = time.monotonic()
             if now-last > 6:
-                raise Blocked(6)  # Machine slept or this process was suspended.
+                raise Blocked(10)  # Machine slept or this process was suspended.
             left = math.ceil(deadline-now)
             if left <= 0:
                 break
             last = now
-            self.report(self, "countdown", f"手机请求关机   ·   {left} 秒后关机")
-            self._poll(COUNTDOWN, left)
+            mode = "本轮已结束" if self.target else "手机请求关机"
+            self.report(self, "countdown", f"{mode}   ·   {left} 秒后关机")
+            if not self.target:
+                self._poll(COUNTDOWN, left)
             if now >= next_full:
                 self._check(baseline)
                 next_full = now+5
             if self.stopped.wait(min(1, max(0, deadline-time.monotonic()))):
                 raise Blocked(1)
         self._check(baseline)
-        self._poll(FINAL)
+        if not self.target:
+            self._poll(FINAL)
         final = time.monotonic()
         self._check(baseline)
         with self.lock:
@@ -146,24 +162,52 @@ class Session:
             self.submitted = True
         shutdown()
 
+    def _verify_waiting(self):
+        _, turn, path = self.target
+        try:
+            typ, current = safety.last_event(Path(path), identify=True)
+        except (safety.Blocked, ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+            raise Blocked(4) from exc
+        if current != turn or typ == "turn_aborted":
+            raise Blocked(1)
+        # A completed record is accepted only by the watcher's fresh-event path.
+        if typ == "task_complete" and time.time()-Path(path).stat().st_mtime > 120:
+            raise Blocked(4)
+
     def _run(self):
         reason, message = 6, REASONS[6]
         try:
-            safety.check_desktop()
-            self.report(self, "armed", f"关机授权 {self.code}   ·   等待下一次任务完成")
+            try:
+                safety.check_desktop()
+            except Blocked as exc:
+                # A user can close these windows while the task runs. The
+                # countdown and final checks are unconditional in both modes.
+                if exc.reason not in (2, 9):
+                    raise
+                self.warning = str(exc)
+            mode = (f"自动关机 · 等待任务 {self.target[1][-6:]} 结束" if self.target
+                    else f"手机授权 {self.code} · 等待下一次任务完成")
+            self.report(self, "armed", mode)
+            next_check = 0
             while not self.until:
                 self._ensure()
+                if self.target and time.monotonic() >= next_check:
+                    self._verify_waiting()
+                    next_check = time.monotonic()+5
                 self.stopped.wait(0.5)
-            self.report(self, "ready", f"授权 {self.code}   ·   手机可在 20 分钟内请求关机")
-            while self._poll(READY) == IDLE:
-                self.stopped.wait(3)
+            if not self.target:
+                safety.check_desktop()
+                self.report(self, "ready", f"授权 {self.code}   ·   手机可在 20 分钟内请求关机")
+                while self._poll(READY) == IDLE:
+                    self.stopped.wait(3)
             self._countdown()
             reason, message = 0, REASONS[0]
         except Blocked as exc:
             reason, message = exc.reason, str(exc)
         except Exception:
             # Missing state, bad framing and network failures are all terminal.
-            reason, message = 6, REASONS[6]
+            reason = 4 if self.target else 6
+            message = REASONS[reason]
         finally:
             self.stopped.set()
             self.report(self, "end", message)

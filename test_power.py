@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import power
 import safety
+import watch
 import sld
 from test_pairing import Isolated
 
@@ -74,6 +75,29 @@ class TaskTest(Isolated):
         self.db.unlink()
         with self.assertRaises(safety.Blocked):
             self.checker.check()
+
+    def test_live_choice_and_metadata(self):
+        with patch("watch.sessions",return_value=[("a","D:/Demo",str(self.path))]), \
+                patch("sld.thread_owners",return_value={}):
+            choices = lambda: watch.active_turns({"projects":{}})
+            self.assertFalse(choices())
+            with self.path.open("ab") as file:
+                file.write(b'{"type":"event_msg","payload":{"type":"task_started","turn_id":"round1"}}\n')
+                file.write(b'{"type":"turn_context"}\n{"type":"event_msg","payload":{"type":"user_message"}}\n')
+                file.write(b'{"type":"token_usage_record"}\n{"type":"world_state"}\n')
+            self.assertEqual(choices()[0][1],("a","round1",str(self.path)))
+            with self.assertRaises(safety.Blocked):
+                self.checker.check()
+            self.add("turn_aborted")
+            self.assertFalse(choices())
+
+    def test_overlay_is_narrowly_scoped(self):
+        args = ("C:/Tools/SpeedBall.exe","HwndWrapper[SpeedBall.exe;;123]","")
+        self.assertTrue(safety.window_allowed(*args,0x96000000,0x80088))
+        for style, ext in ((0x96000000,0),(0x96C00000,0x80088),(0xB6000000,0x80088)):
+            self.assertFalse(safety.window_allowed(*args,style,ext))
+        self.assertFalse(safety.window_allowed("other.exe",args[1],"",0x96000000,0x80088))
+        self.assertFalse(safety.window_allowed(args[0],"Document","",0x96000000,0x80088))
 
     def test_path_escape(self):
         with sqlite3.connect(self.db) as db:
@@ -187,6 +211,46 @@ class SessionTest(Isolated):
         self.assert_blocked(9)
         self.exchange_mock.assert_not_called()
 
+    def test_pending_window_can_close_before_task_finishes(self):
+        self.check_desktop_mock.side_effect = [safety.Blocked(2,"App A、App B")] + [None]*30
+        self.session._run()
+        self.assertIn("App A、App B",self.session.warning)
+        self.shutdown_mock.assert_called_once_with()
+
+    def test_auto_only_exact_event_and_no_phone(self):
+        self.session.target = ("a","round1","unchanged")
+        self.session.until = 0
+        for args in [(),("a","another"),("b","round1")]:
+            self.session.completed(time.time(),*args)
+            self.assertFalse(self.session.until)
+        self.session.completed(time.time(),"a","round1")
+        with patch("safety.last_event",return_value=("task_complete","round1")):
+            self.session._run()
+        self.shutdown_mock.assert_called_once_with()
+        self.exchange_mock.assert_not_called()
+        self.assertEqual(self.clock,560.)
+
+    def test_auto_replaced_after_completion(self):
+        self.session.target = ("a","round1","unchanged")
+        with patch("safety.last_event",return_value=("task_complete","another")):
+            self.assert_blocked(7)
+        self.exchange_mock.assert_not_called()
+
+    def test_auto_abort_while_waiting(self):
+        self.session.target = ("a","round1","unchanged")
+        self.session.until = 0
+        with patch("safety.last_event",return_value=("turn_aborted","round1")):
+            self.assert_blocked(1)
+
+    def test_auto_blocked_on_final_check(self):
+        self.session.target = ("a","round1","unchanged")
+        def late_window():
+            if self.clock >= 560.:
+                raise safety.Blocked(9)
+        self.check_desktop_mock.side_effect = late_window
+        with patch("safety.last_event",return_value=("task_complete","round1")):
+            self.assert_blocked(9)
+
     def test_task_in_progress(self):
         self.session.checker.check.side_effect = safety.Blocked(3)
         self.assert_blocked(3)
@@ -217,7 +281,7 @@ class SessionTest(Isolated):
 
     def test_windows_sleep_aborts(self):
         self.session.stopped.wait.side_effect = lambda seconds:self.tick(80)
-        self.assert_blocked(6)
+        self.assert_blocked(10)
 
     def test_ui_heartbeat_required(self):
         self.session.heartbeat = 0
@@ -256,7 +320,7 @@ class BindingTest(Isolated):
             self.skipTest("Set JAVA_HOME for the Java integration suite")
         subprocess.run([java/"javac.exe","-encoding","UTF-8","-d",sld.HOME,"android/src/Protocol.java",
                         "android/src/PowerLink.java","android/src/Release.java","android/src/Reception.java",
-                        "android/test/CompanionChecks.java"],check=True)
+                        "android/src/RecentHistory.java", "android/test/CompanionChecks.java"],check=True)
         with subprocess.Popen([java/"java.exe","-cp",sld.HOME,"app.sld.local.CompanionChecks"],
                               stdout=subprocess.PIPE, text=True) as phone:
             port = int(phone.stdout.readline())
