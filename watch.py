@@ -64,7 +64,7 @@ class Watcher:
                             if not turn or stamp < max(self.since, time.time()-120):
                                 continue
                             events.append(dict(hook_event_name="Stop", session_id=thread,
-                                               cwd=cwd, turn_id=turn))
+                                               cwd=cwd, turn_id=turn, completed_at=stamp))
                         except (KeyError, ValueError, TypeError, AttributeError):
                             continue
             except OSError:
@@ -80,6 +80,7 @@ def run(stop, report):
             report("device", "")
     except (OSError, ValueError):
         pass
+    pending = {}
     state = None
     while not stop.is_set():
         try:
@@ -93,6 +94,13 @@ def run(stop, report):
                 result = sld.handle(event)
                 if result:
                     report("notice", result)
+                pending[event["turn_id"]] = event["completed_at"]
+            for turn, stamp in list(pending.items()):
+                if sld.delivery_receipt(turn):
+                    report("completion", stamp)
+                    del pending[turn]
+                elif time.time()-stamp > 30:
+                    del pending[turn]
         except (sqlite3.Error, OSError, ValueError) as exc:
             if state != "error":
                 state = "error"

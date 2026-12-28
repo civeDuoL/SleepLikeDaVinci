@@ -42,7 +42,7 @@ final class QuickPair {
         button.setEnabled(false);
         activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         new Thread(() -> {
-            ReceiverService.pairStatus = "";
+            ReceiverService.pairingNote("");
             String result;
             try {
                 result = exchange() ? "已确认，请查看电脑端配对结果" : "已取消配对";
@@ -60,7 +60,7 @@ final class QuickPair {
             String message = result;
             activity.runOnUiThread(() -> {
                 if (!cancelled) {
-                    ReceiverService.pairStatus = message;
+                    ReceiverService.pairingNote(message);
                     reset();
                     Toast.makeText(activity, message, Toast.LENGTH_LONG).show();
                 }

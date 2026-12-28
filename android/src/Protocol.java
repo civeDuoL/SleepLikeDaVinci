@@ -95,7 +95,15 @@ final class Protocol {
         return key;
     }
 
+    interface PowerPoll {
+        byte poll(byte[] payload);
+    }
+
     static void receive(Socket client, String code, Delivery delivery) throws Exception {
+        receive(client, code, delivery, null);
+    }
+
+    static void receive(Socket client, String code, Delivery delivery, PowerPoll power) throws Exception {
         client.setSoTimeout(2500);
         byte[] key = keyBytes(code);
         Mac mac = Mac.getInstance("HmacSHA256");
@@ -113,6 +121,21 @@ final class Protocol {
         mac.update(challenge);
         if (!MessageDigest.isEqual(tag, mac.doFinal(command))) return;
         int kind = command[0], level = command[1];
+        if (kind == 5 && level == 2 && power != null) {
+            byte[] body = new byte[35], proof = new byte[32];
+            in.readFully(body);
+            in.readFully(proof);
+            mac.update("power1".getBytes("US-ASCII"));
+            mac.update(tag);
+            if (!MessageDigest.isEqual(proof, mac.doFinal(body))) return;
+            byte answer = power.poll(body);
+            mac.update("power2".getBytes("US-ASCII"));
+            mac.update(proof);
+            mac.update(answer);
+            out.write(answer);
+            out.write(mac.doFinal());
+            return;
+        }
         if (kind < 0 || kind > 4 || level < 2 || level > 5) return;
         byte[] data = null;
         if (kind == 4) {

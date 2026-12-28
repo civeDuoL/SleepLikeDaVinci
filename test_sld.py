@@ -330,7 +330,7 @@ class SLDTest(unittest.TestCase):
         for title, fresh in [("发起快速配对",True),("保留原配对，仅更新地址",False),("使用备用长码",False)]:
             app.pair()
             dialog = next(w for w in window.winfo_children() if isinstance(w, desktop.tk.Toplevel))
-            entries = [x for x in dialog.winfo_children() if isinstance(x,desktop.ttk.Entry)]
+            entries = [dialog.address, dialog.code]
             app.results.get(timeout=3)()
             self.assertEqual(entries[0].get(), "")
             entries[0].insert(0, self.device["host"])
@@ -367,8 +367,9 @@ class SLDTest(unittest.TestCase):
         with patch("desktop.messagebox.showerror") as popup, patch("sld.publish", side_effect=ConnectionRefusedError):
             app.trial.invoke()
             app.results.get(timeout=3)()
-            popup.assert_called_once()
+            popup.assert_not_called()
             self.assertIn("开启接收", app.feedback.cget("text"))
+            self.assertIsNotNone(app.flash.timer)
             self.assertFalse(app.busy)
         self.assertIn("未响应", app.error(TimeoutError()))
 

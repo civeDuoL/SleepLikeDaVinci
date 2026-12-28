@@ -11,7 +11,7 @@ from unittest.mock import patch, MagicMock
 import desktop
 import pairing
 import sld
-from entry_fields import format_ip, format_code, PairEntry
+from entry_fields import format_ip, format_code
 
 
 class Isolated(unittest.TestCase):
@@ -147,7 +147,7 @@ class DialogTest(Isolated):
     def open(self):
         self.app.pair()
         self.dialog = next(x for x in self.root.winfo_children() if isinstance(x, tk.Toplevel))
-        self.address, self.code = [w for w in self.dialog.winfo_children() if isinstance(w, PairEntry)]
+        self.address, self.code = self.dialog.address, self.dialog.code
         self.buttons = {w.cget("text"): w for w in self.dialog.winfo_children() if isinstance(w, tk.Button)}
         return self.app.results.get(timeout=3)
 

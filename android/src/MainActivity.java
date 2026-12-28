@@ -17,7 +17,8 @@ public final class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
     private TextView status, address, last;
-    private Button toggle, quick, stop;
+    private Button toggle, quick, stop, power;
+    private UpdateUi updates;
     private ImageButton install;
     private QuickPair pendingPair;
     private AlertDialog popup;
@@ -109,11 +110,7 @@ public final class MainActivity extends Activity {
         install.setContentDescription("有新版本，点击更新");
         install.setBackgroundColor(BG);
         install.setVisibility(View.GONE);
-        install.setOnClickListener(v -> new AlertDialog.Builder(this)
-                .setTitle("更新到 "+prefs.getString("upgradeName",""))
-                .setMessage("已收到同签名的新版 SLD。安装后请重新开启接收。")
-                .setPositiveButton("安装更新",(d,w)-> Upgrade.start(this))
-                .setNegativeButton("稍后",null).show());
+        updates = new UpdateUi(this, prefs, install);
         head.addView(install,dp(44),dp(48));
         TextView more = text(head,"⋮",24,INK);
         more.setGravity(Gravity.CENTER);
@@ -131,7 +128,11 @@ public final class MainActivity extends Activity {
         address = text(top,"",15,0xffc1ddff);
         space(top);
         toggle = button(top,"开启接收",0xffc1ddff,INK,v -> {
-            if (ReceiverService.enabled) stopService(new Intent(this,ReceiverService.class));
+            if (ReceiverService.enabled) {
+                prefs.edit().putBoolean("receive", false).apply();
+                ReceiverService.POWER.reset();
+                stopService(new Intent(this, ReceiverService.class));
+            }
             else startListening();
         });
         LinearLayout lower = panel(body,WHITE,true,wide);
@@ -145,7 +146,7 @@ public final class MainActivity extends Activity {
         quick = button(lower,"快速配对",BLUE,WHITE,v -> {
             if (pendingPair != null && pendingPair.isActive()) {
                 cancelPair();
-                ReceiverService.pairStatus = "已取消，未修改配对信息";
+                ReceiverService.pairingNote("已取消，未修改配对信息");
                 return;
             }
             if (ReceiverService.listening.isEmpty()) {
@@ -157,10 +158,47 @@ public final class MainActivity extends Activity {
         });
         stop = button(lower,"停止响铃",0xffffc187,INK,v -> mute());
         stop.setVisibility(View.GONE);
+        power = button(lower, "", 0xffffe5c7, INK, v -> powerAction());
+        power.setVisibility(View.GONE);
         setContentView(page);
+    }
+    private void powerAction() {
+        PowerLink link = ReceiverService.POWER;
+        long now = SystemClock.elapsedRealtime();
+        PowerLink.View offer = link.view(now);
+        if (offer.label.isEmpty() || !ReceiverService.enabled || !offer.id.equals(power.getTag())) return;
+        if (offer.pending) {
+            link.cancel(offer.id, now);
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("确认请求电脑关机？")
+                .setMessage("电脑授权码  " + offer.id.substring(0, 6)
+                        + "\n\n请确认任务已完成，所有文档均已保存并关闭。SLD 无法替你保存文件。"
+                        + "检查通过后电脑将倒计时 60 秒，两端均可取消。")
+                .setPositiveButton("确认请求", (d,w) -> {
+                    if (!ReceiverService.enabled || getSystemService(KeyguardManager.class).isDeviceLocked()
+                            || !link.request(offer.id, SystemClock.elapsedRealtime()))
+                        Toast.makeText(this, "授权已失效，请核对电脑状态", Toast.LENGTH_LONG).show();
+                })
+                .setNegativeButton("取消", null).show();
     }
     private void menu(View anchor) {
         PopupMenu m = new PopupMenu(this,anchor);
+        updates.menu(m);
+        m.getMenu().add("后台运行设置").setOnMenuItemClickListener(v -> {
+            new AlertDialog.Builder(this).setTitle("锁屏后继续接收")
+                    .setMessage("开启接收后可以切到后台。若锁屏后收不到提醒，请在系统应用设置里允许 SLD 后台运行，并检查电池限制。")
+                    .setPositiveButton("打开系统设置", (d,w) -> {
+                        try {
+                            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    android.net.Uri.parse("package:"+getPackageName())));
+                        } catch (ActivityNotFoundException e) {
+                            Toast.makeText(this, "请从系统设置中打开 SLD 应用信息", Toast.LENGTH_LONG).show();
+                        }
+                    }).setNegativeButton("关闭", null).show();
+            return true;
+        });
         m.getMenu().add("系统通知设置").setOnMenuItemClickListener(v -> { notificationSettings(); return true; });
         m.getMenu().add("查看或复制备用长码").setOnMenuItemClickListener(v -> {
             String key = prefs.getString("key","").toUpperCase(Locale.ROOT);
@@ -186,6 +224,7 @@ public final class MainActivity extends Activity {
                     .setMessage("仅在更换电脑或配对码泄露时使用。所有电脑都需要重新配对。")
                     .setPositiveButton("重置",(d,w) -> {
                         cancelPair();
+                        ReceiverService.POWER.reset();
                         prefs.edit().putString("key",Protocol.newKey()).remove("last").apply();
                     }).setNegativeButton("取消",null).show();
             return true;
@@ -236,23 +275,42 @@ public final class MainActivity extends Activity {
             if (pendingPair != null && pendingPair.isActive()) {
                 if (!running || !pendingPair.matches(ip)) {
                     cancelPair();
-                    if (enabled) ReceiverService.pairStatus = "网络已变更，请按新地址重新发起快速配对";
+                    if (enabled) ReceiverService.pairingNote("网络已变更，请按新地址重新发起快速配对");
                 } else pendingPair.refresh();
             }
-            String version = prefs.getString("upgradeName", "");
-            install.setVisibility(version.isEmpty() ? View.GONE : View.VISIBLE);
+            updates.refresh();
             status.setText(running ? "正在接收提醒" : enabled ? "正在连接 Wi-Fi" : "接收已关闭");
             address.setText(running ? "手机 IP   "+ip : enabled ? "连接后自动恢复接收" : "开启接收后显示手机地址");
             toggle.setText(enabled ? "关闭接收" : "开启接收");
-            stop.setVisibility(ReceiverService.ringing ? View.VISIBLE : View.GONE);
-            quick.setVisibility(ReceiverService.ringing ? View.GONE : View.VISIBLE);
-            last.setText(ReceiverService.error.isEmpty() ? !ReceiverService.pairStatus.isEmpty() ? ReceiverService.pairStatus : prefs.getString("last",
-                    running ? "等待电脑发来第一条提醒" : "连接同一 Wi-Fi 后开启接收") : ReceiverService.error);
+            PowerLink.View offer = ReceiverService.POWER.view(SystemClock.elapsedRealtime());
+            boolean showPower = enabled && !offer.label.isEmpty() && (!ReceiverService.ringing || offer.pending);
+            power.setVisibility(showPower ? View.VISIBLE : View.GONE);
+            power.setTag(offer.id);
+            power.setText(offer.label);
+            if (showPower && power.isActivated() != offer.pending) {
+                power.setActivated(offer.pending);
+                power.setBackground(box(offer.pending ? 0xffffc187 : 0xffffe5c7, 14));
+            }
+            stop.setVisibility(ReceiverService.ringing && !showPower ? View.VISIBLE : View.GONE);
+            quick.setVisibility(ReceiverService.ringing || showPower ? View.GONE : View.VISIBLE);
+            String info = ReceiverService.error;
+            if (info.isEmpty()) info = offer.message;
+            if (info.isEmpty()) info = ReceiverService.pairingNote();
+            if (info.isEmpty()) info = prefs.getString("last",
+                    running ? "等待电脑发来第一条提醒" : "连接同一 Wi-Fi 后开启接收");
+            last.setText(info);
             showAlert();
             main.postDelayed(this, 400);
         }
     };
-    @Override protected void onResume() { super.onResume(); shownSeq = prefs.getLong("popupSeq",0); update.run(); }
+    @Override protected void onResume() {
+        super.onResume();
+        updates.automatic();
+        if (prefs.getBoolean("receive", false) && !ReceiverService.enabled
+                && getSystemService(NotificationManager.class).areNotificationsEnabled()) startListening();
+        shownSeq = prefs.getLong("popupSeq",0);
+        update.run();
+    }
     private void cancelPair() {
         if (pendingPair != null) pendingPair.cancel();
         pendingPair = null;

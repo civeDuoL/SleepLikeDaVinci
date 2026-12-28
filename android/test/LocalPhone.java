@@ -27,7 +27,7 @@ public final class LocalPhone {
             queries.setDaemon(true);
             queries.start();
             System.out.println("Ready");
-            pair.setSoTimeout(180000);
+            pair.setSoTimeout(300000);
             try (Socket tcp = pair.accept()) {
                 if (!ip.equals(tcp.getInetAddress())) throw new IllegalArgumentException("Not local");
                 waiting.set(false);
@@ -48,6 +48,25 @@ public final class LocalPhone {
                     System.out.println("Verified");
                     return true;
                 });
+            }
+            if (args.length > 1) {
+                byte[] expected = java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(args[1]));
+                alerts.setSoTimeout(240000);
+                for (int i=0; i<2; i++) {
+                    int expectedKind = i == 0 ? 4 : 3;
+                    try (Socket client = alerts.accept()) {
+                        if (!ip.equals(client.getInetAddress())) throw new IllegalArgumentException("Not local");
+                        Protocol.receive(client, key, (kind, level, data) -> {
+                            if (kind != expectedKind) throw new AssertionError("Unexpected command");
+                            if (kind == 4 && level == 4 && new String(data, StandardCharsets.UTF_8).equals("SLD Demo"))
+                                System.out.println("Project delivered");
+                            else if (kind == 3 && java.util.Arrays.equals(data, expected))
+                                System.out.println("APK received, bytes verified");
+                            else throw new AssertionError("Unexpected content");
+                            return true;
+                        });
+                    }
+                }
             }
         }
     }

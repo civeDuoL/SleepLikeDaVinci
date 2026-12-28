@@ -6,6 +6,7 @@ from pathlib import Path
 from shutil import copyfile
 import subprocess
 import tempfile
+from xml.etree import ElementTree
 
 from sld import VERSION
 
@@ -37,6 +38,15 @@ def staged_site():
         manifest = ("\n".join(checksums)+"\n").encode("ascii")
         (release/"SHA256SUMS.txt").write_bytes(manifest)
         (downloads/"SHA256SUMS.txt").write_bytes(manifest)
+        android = ElementTree.parse(ROOT/"android"/"AndroidManifest.xml").getroot()
+        ns = "{http://schemas.android.com/apk/res/android}"
+        code = int(android.get(ns+"versionCode", 0))
+        apk = downloads/ARTIFACTS[1]
+        if (code <= 0 or android.get(ns+"versionName") != VERSION
+                or android.get("package") != "app.sld.local" or apk.stat().st_size > 8*1024**2):
+            raise ValueError("Android package metadata does not match this release")
+        metadata = f"{VERSION} {code} {apk.stat().st_size} {sha256(apk.read_bytes()).hexdigest()}\n"
+        (public/"android.txt").write_bytes(metadata.encode("ascii"))
         print("\n".join(checksums))
         yield public
 

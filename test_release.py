@@ -28,6 +28,8 @@ class ReleaseTest(unittest.TestCase):
             root = Path(tmp)
             (root/"dist").mkdir()
             (root/"site").mkdir()
+            (root/"android").mkdir()
+            (root/"android"/"AndroidManifest.xml").write_bytes(Path("android/AndroidManifest.xml").read_bytes())
             for name in build_site.ASSETS:
                 (root/"site"/name).write_bytes((Path("site")/name).read_bytes())
             for name in [*build_site.ARTIFACTS, "SleepLikeDaVinci-0.2.apk", "debug.exe"]:
@@ -37,7 +39,11 @@ class ReleaseTest(unittest.TestCase):
                 with build_site.staged_site() as public:
                     staged = {f.relative_to(public).as_posix() for f in public.rglob("*") if f.is_file()}
                     expected = set(build_site.ASSETS) | {"downloads/"+n for n in build_site.ARTIFACTS}
-                    self.assertEqual(staged, expected | {"downloads/SHA256SUMS.txt"})
+                    self.assertEqual(staged, expected | {"downloads/SHA256SUMS.txt", "android.txt"})
+                    version, code, size, digest = (public/"android.txt").read_text().split()
+                    apk = build_site.ARTIFACTS[1].encode()
+                    self.assertEqual((version,int(size),digest), (sld.VERSION,len(apk),sha256(apk).hexdigest()))
+                    self.assertGreater(int(code), 7)
                     hashes = (public/"downloads/SHA256SUMS.txt").read_text().splitlines()
                     for name in build_site.ARTIFACTS:
                         self.assertIn(sha256(name.encode()).hexdigest()+"  "+name, hashes)

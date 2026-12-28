@@ -1,0 +1,219 @@
+"""Tk interaction tests with isolated settings, no LAN, no real shutdown requests."""
+import json
+import os
+import sys
+import time
+import tkinter as tk
+from types import SimpleNamespace
+from unittest.mock import patch
+import unittest
+
+import desktop
+from entry_fields import IPv4Entry
+import sld
+import tray
+from test_pairing import Isolated
+
+
+class ProjectListTest(Isolated):
+    def test_import_selects_only_public_metadata_and_age(self):
+        now = int(time.time())
+        path = sld.HOME / "projects.json"
+        data = {"projects": [
+            {"id":"x","name":"Alpha","update_time":now, "messages":["example not for storage"]},
+            {"id":"y","name":"Beta","updated_at":"2020-07-01T03:12:10Z","roots":["C:/work"]},
+            {"id":"z","name":"Beta alias"}]}
+        sld.save(path, data)
+        projects = sld.import_projects(path)
+        self.assertNotIn("example not for storage", json.dumps(projects))
+        self.assertEqual(len(projects),3)
+        self.assertFalse(sld.matching(projects,"C:/work"))
+        self.assertFalse(any(p["enabled"] for p in projects.values()))
+        active, old, unknown = sld.project_groups(projects,now)
+        self.assertEqual([p["name"] for p in active.values()],["Alpha"])
+        self.assertEqual([p["name"] for p in old.values()],["Beta"])
+        self.assertEqual([p["name"] for p in unknown.values()],["Beta alias"])
+        self.assertFalse(sld.project_groups(projects,now+sld.WEEK+1)[0])
+        cfg = dict(projects=projects)
+        with patch("sld.discover",return_value=({"a":dict(name="A",roots=["C:/work"])}, "Codex")):
+            sld.sync(cfg)
+        self.assertEqual(len(cfg["projects"]),4)
+        self.assertEqual(sld.matching(cfg["projects"],"C:/work"),{"a"})
+
+    def test_import_rejects_unrecognized_values(self):
+        path = sld.HOME / "projects.json"
+        for data in ([], "plain", ["A"], [{"id":"b"}], [{"name":"F","updated_at":-1}],
+                     [{"name":"F","updated_at":"invalid"}], [{"name":"z"},{"name":"z"}]):
+            sld.save(path, data)
+            with self.assertRaises(ValueError):
+                sld.import_projects(path)
+
+    def test_manual_and_codex_unambiguous_routes(self):
+        old = dict(name="Old",roots=["C:/work"],level=4,enabled=True,count=0)
+        projects = {"a":old}
+        self.assertIn("a",sld.project_groups(projects)[1])
+        # A new Stop can precede the recency index.
+        self.assertEqual(sld.route({"projects":projects},"C:/work",thread="new"),(4,"Old"))
+        self.assertEqual(sld.route({"projects":projects},"C:/work",thread="new",owners={"new":None})[0],0)
+
+
+class DesktopTest(Isolated):
+    def setUp(self):
+        super().setUp()
+        for key, result in [("watch.run",None), ("sld.find_phones",[])]:
+            item = patch(key,return_value=result)
+            item.start()
+            self.addCleanup(item.stop)
+        self.rows = {
+            "a":dict(name="Active",roots=["D:/A"],level=0,enabled=True,count=2),
+            "b":dict(name="Older",roots=["D:/B"],level=5,enabled=True,count=0)}
+        sld.save(sld.SETTINGS,{"projects":self.rows})
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.addCleanup(self.root.destroy)
+        self.app = desktop.App(self.root)
+
+    def test_summary_fold_and_preservation(self):
+        self.root.update_idletasks()
+        app = self.app
+        self.assertEqual(set(app.lines),{"a"})
+        self.assertEqual(app.rows.winfo_children()[-1],app.fold)
+        self.assertIn("活跃  1",app.count["text"])
+        self.assertIn("开启  2",app.enabled["text"])
+        app.fold.invoke()
+        self.assertTrue(app.expanded)
+        self.assertEqual(set(app.lines),{"a","b"})
+        self.assertIn("1 项已开启",app.fold["text"])
+        app.lines["b"].winfo_children()[0].invoke()
+        app.fold.invoke()
+        app.refresh()
+        self.assertFalse(app.expanded)
+        self.assertFalse(sld.settings()["projects"]["b"]["enabled"])
+        self.assertIn("开启  1",app.enabled["text"])
+
+    def test_timeout_and_replacement(self):
+        msg = self.app.flash
+        msg.show("stale failed connection",desktop.WARN,5)
+        old_timer = msg.timer
+        msg.show("verified",desktop.OK,100)
+        self.assertNotIn(old_timer,self.root.tk.call("after","info"))
+        self.root.after(15, self.root.quit)
+        self.root.mainloop()
+        self.assertEqual(self.app.feedback["text"],"verified")
+        self.root.after(155, self.root.quit)
+        self.root.mainloop()
+        self.assertEqual(self.app.feedback["text"],"")
+        self.assertFalse(self.app.feedback.winfo_manager())
+        self.assertIsNone(msg.timer)
+
+    def test_error_cleared_on_repair_and_no_stale_legacy_warning(self):
+        app = self.app
+        with patch.object(self.root,"bell"),patch("sld.publish",side_effect=ConnectionRefusedError):
+            app.test(2, sld.SETTINGS)
+            app.results.get(timeout=3)()
+        self.assertIn("开启接收",app.feedback["text"])
+        self.assertNotIn("0.2",app.feedback["text"])
+        app.pair()
+        app.results.get(timeout=3)()
+        self.assertEqual(app.feedback["text"],"")
+        win = next(w for w in self.root.winfo_children() if isinstance(w,tk.Toplevel))
+        win.address.insert(0, self.new["host"])
+        with patch("sld.publish"):
+            next(w for w in win.winfo_children() if isinstance(w,tk.Button) and "更新地址" in w["text"]).invoke()
+            app.results.get(timeout=3)()
+        self.assertIn("配对成功",app.feedback["text"])
+        self.assertIn(self.new["host"],app.device["text"])
+
+    def test_octets_arrows_paste_and_selection(self):
+        notes = []
+        entry = IPv4Entry(self.root, notes.append)
+        self.assertEqual(len(entry.parts),4)
+        self.assertEqual([w["text"] for w in entry.dots],["."]*3)
+        entry.set_hint("192.168.1.31")
+        def key(value):
+            entry._key(SimpleNamespace(state=0, keysym=value, char=value if len(value)==1 else ""))
+        key("Right")
+        key("Right")
+        self.assertEqual(entry.index,2)
+        self.assertTrue(entry.parts[2].selection_present())
+        key("5")
+        key("Right")
+        key("2")
+        key("5")
+        key("6")
+        self.assertIn("255", notes[-1])
+        self.assertEqual(entry.get(),"192.168.5.25")
+        key("Left")
+        self.assertEqual(entry.index,2)
+        key("0")
+        self.assertEqual(entry.get(),"192.168.0.25")
+        entry.set_hint("10.1.2.3")
+        self.assertEqual(entry.get(),"192.168.0.25")
+        with patch.object(entry,"clipboard_get",return_value=" １０。０。０。８\n"):
+            entry._paste(None)
+        self.assertEqual(entry.get(),"10.0.0.8")
+        entry.insert(0,"10.256.1.4")
+        self.assertEqual(entry.get(),"10.0.0.8")
+        self.assertIn("255",notes[-1])
+
+    def test_tray_failure_keeps_window_reachable(self):
+        with patch("tray.Tray", side_effect=OSError()):
+            self.app.minimize()
+        self.assertFalse(self.app.hidden)
+        self.assertNotEqual(self.root.state(),"withdrawn")
+        self.assertIn("托盘不可用", self.app.feedback["text"])
+
+    def test_close_confirm_and_stop_are_distinct(self):
+        app = self.app
+        app.confirm_close()
+        win = app.close_box
+        buttons={w["text"]:w for frame in win.winfo_children() for w in frame.winfo_children()
+                 if isinstance(w,tk.Button)}
+        self.assertEqual(set(buttons),{"取消","退出程序","最小化到托盘"})
+        with patch.object(app, "minimize") as minimized:
+            buttons["最小化到托盘"].invoke()
+            minimized.assert_called_once_with()
+        self.assertFalse(app.stop.is_set())
+
+    def test_no_grant_without_checkbox_or_by_default(self):
+        self.assertIsNone(self.app.power)
+        with patch("power.Session") as session:
+            self.app.authorize()
+            win = next(w for w in self.root.winfo_children() if isinstance(w,tk.Toplevel))
+            go = next(w for frame in win.winfo_children() for w in frame.winfo_children()
+                      if isinstance(w,tk.Button) and "本次允许" in w["text"])
+            self.assertEqual(go["state"],"disabled")
+            go.invoke()
+            session.assert_not_called()
+            next(w for w in win.winfo_children() if isinstance(w, tk.Checkbutton)).invoke()
+            go.invoke()
+            self.assertTrue(session.return_value.start.called)
+            self.app.revoke()
+            self.assertTrue(session.return_value.cancel.called)
+            self.assertIsNone(self.app.power)
+            self.assertNotIn("power",sld.settings())
+
+    @unittest.skipUnless(sys.platform=="win32" and os.getenv("SLD_TRAY_TEST")=="1",
+                         "Set SLD_TRAY_TEST=1 to exercise a real disposable Windows tray icon")
+    def test_native_tray_minimize_restore_and_restart(self):
+        app = self.app
+        self.root.deiconify()
+        self.root.update()
+        self.root.iconify()
+        self.root.update()
+        self.assertTrue(app.hidden)
+        self.assertTrue(app.tray.visible)
+        self.assertEqual(self.root.state(),"withdrawn")
+        icon = app.tray
+        tray.notify(2,tray.c.byref(icon.data))
+        icon._message(icon.data.wnd,tray.taskbar,0,0)
+        self.assertTrue(icon.visible)
+        icon._message(icon.data.wnd,icon.CALLBACK,1,0x202)
+        self.root.update()
+        self.assertFalse(app.hidden)
+        self.assertFalse(icon.visible)
+        self.assertEqual(self.root.state(),"normal")
+        app.minimize()
+        self.assertTrue(icon.visible)
+        app.restore()
+        self.assertFalse(icon.visible)

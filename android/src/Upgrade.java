@@ -40,11 +40,17 @@ public final class Upgrade extends BroadcastReceiver {
         return version(next) > version(current) ? next : null;
     }
 
-    static synchronized boolean stage(Context c, byte[] bytes) {
+    static boolean stage(Context c, byte[] bytes) {
+        return stage(c, bytes, null);
+    }
+
+    static synchronized boolean stage(Context c, byte[] bytes, Release expected) {
         File tmp = new File(c.getFilesDir(), "incoming.apk");
         try {
             Files.write(tmp.toPath(), bytes);
             PackageInfo next = verify(c, tmp);
+            if (expected != null && (next == null || version(next) != expected.code
+                    || !expected.version.equals(next.versionName))) return false;
             if (next == null) {
                 state(c).edit().putString("upgradeNote", "电脑端没有更新的版本").apply();
                 return true;
@@ -62,10 +68,16 @@ public final class Upgrade extends BroadcastReceiver {
         }
     }
 
-    static String current(Context c) {
+    static long installedCode(Context c) {
+        try {
+            return version(c.getPackageManager().getPackageInfo(c.getPackageName(), 0));
+        } catch (Exception e) { return Long.MAX_VALUE; }
+    }
+
+    static synchronized String current(Context c) {
         try {
             PackageInfo self = c.getPackageManager().getPackageInfo(c.getPackageName(), 0);
-            if (state(c).getLong("upgradeCode", 0) <= version(self)) {
+            if (state(c).getLong("upgradeCode", 0) <= version(self) || !pending(c).isFile()) {
                 pending(c).delete();
                 state(c).edit().remove("upgradeCode").remove("upgradeName").remove("upgradeNote").apply();
             }
@@ -76,8 +88,12 @@ public final class Upgrade extends BroadcastReceiver {
     static void start(Activity a) {
         if (!a.getPackageManager().canRequestPackageInstalls()) {
             Toast.makeText(a, "请允许 SLD 安装更新，返回后再次点击安装", Toast.LENGTH_LONG).show();
-            a.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:" + a.getPackageName())));
+            try {
+                a.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + a.getPackageName())));
+            } catch (ActivityNotFoundException e) {
+                Toast.makeText(a, "请在系统设置中允许 SLD 安装更新", Toast.LENGTH_LONG).show();
+            }
             return;
         }
         String shown = state(a).getString("upgradeName", "");
@@ -108,8 +124,10 @@ public final class Upgrade extends BroadcastReceiver {
                 session.commit(result.getIntentSender());
             }
         } catch (Exception ex) {
-            if (id >= 0) pi.abandonSession(id);
+            if (id >= 0) try { pi.abandonSession(id); } catch (RuntimeException ignored) {}
             state(c).edit().putString("upgradeNote", "安装失败，请重试").apply();
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
+                    Toast.makeText(c, "安装失败，请重试", Toast.LENGTH_LONG).show());
         }
     }
 
@@ -120,6 +138,7 @@ public final class Upgrade extends BroadcastReceiver {
             if (confirm != null) context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         } else if (status != PackageInstaller.STATUS_SUCCESS) {
             state(context).edit().putString("upgradeNote", "更新已取消或安装失败，可重试").apply();
+            Toast.makeText(context, "更新已取消或安装失败，可重试", Toast.LENGTH_LONG).show();
         }
     }
 }

@@ -25,7 +25,7 @@ FROZEN = getattr(sys, "frozen", False)
 ORIGIN = Path(sys.executable) if FROZEN else Path(__file__)
 SCRIPT = HOME / ("sld-hook.exe" if FROZEN else "sld.py")
 LEVELS = {2: "静默", 3: "普通", 4: "高", 5: "紧急"}
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 PORT = 47861
 DISCOVERY_PORT = PORT + 2
 LAN = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
@@ -144,7 +144,7 @@ def activity(con, projects, now, owners=None):
         item["recent"] = max(item["recent"], stamp)
 
 
-def discover(owners=None):
+def discover(owners=None, extra=None):
     """Prefer the desktop app's ordered project list. Never open its DB for writing."""
     databases = sorted(CODEX.glob("state_*.sqlite"), key=lambda p: p.stat().st_mtime, reverse=True)
     for db in databases:
@@ -160,6 +160,9 @@ def discover(owners=None):
                     item = projects.setdefault(key, {"name": name, "roots": []})
                     if root:
                         item["roots"].append(root)
+                for key, item in (extra or {}).items():
+                    if key.startswith("manual:"):
+                        projects[key] = dict(item)
                 activity(con, projects, time.time(), owners)
             return projects, "Codex"
         except sqlite3.Error:
@@ -174,17 +177,23 @@ def discover(owners=None):
 
 
 def sync(cfg, persist=True, owners=None):
-    projects, source = discover(owners)
     old = cfg["projects"]
+    projects, source = discover(owners, old)
     for key, project in projects.items():
         prev = old.get(key, {})
         project.update(enabled=prev.get("enabled", False), level=prev.get("level", 0))
     # Preserve the saved rules if the app database is temporarily unavailable.
     if source == "Codex" or not old:
-        projects.update({k: v for k, v in old.items() if k.startswith("manual:")})
+        for key, item in old.items():
+            if key.startswith("manual:"):
+                projects.setdefault(key, item)
         cfg["projects"] = projects
     else:
         source = "使用上次保存的清单，请稍后刷新"
+    # Imported entries are local snapshots. They never participate in Codex routing.
+    for key, item in old.items():
+        if key.startswith("chatgpt:"):
+            cfg["projects"][key] = dict(item, enabled=False, roots=[])
     if persist and cfg["projects"] != old:
         save(SETTINGS, cfg)
     return source
@@ -195,9 +204,62 @@ def normalize(path):
 
 
 def visible(projects):
-    return dict(sorted(((k,p) for k,p in projects.items()
-                        if k.startswith("manual:") or p.get("count", 1) > 0),
-                       key=lambda item: -item[1].get("recent", 0)))
+    active, _, unknown = project_groups(projects)
+    return active | unknown
+
+
+def project_groups(projects, now=None):
+    """Keep alert rules independent of whether their rows are collapsed."""
+    now = time.time() if now is None else now
+    active, inactive, unknown = {}, {}, {}
+    for key, item in projects.items():
+        if key.startswith("chatgpt:"):
+            stamp = item.get("recent")
+            fresh = (now-WEEK)*1000 <= stamp <= now*1000 if stamp else None
+        else:
+            fresh = item["count"] > 0 if "count" in item else None
+        (unknown if fresh is None else active if fresh else inactive)[key] = item
+
+    def ordered(items):
+        return dict(sorted(items.items(), key=lambda pair: -pair[1].get("recent", 0)))
+    return ordered(active), ordered(inactive), unknown
+
+
+def import_projects(path):
+    """Accept an explicitly selected project index, never open chat bodies or follow paths."""
+    if path.stat().st_size > 2*1024*1024:
+        raise ValueError("请选择小于 2 MB 的项目清单。")
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    rows = data.get("projects") if isinstance(data, dict) else data
+    if isinstance(rows, dict):
+        rows = [dict(v, id=k) if isinstance(v, dict) else v for k, v in rows.items()]
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 1000:
+        raise ValueError("请选择包含 projects 数组的本地项目清单。")
+    result = {}
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("name"), str):
+            raise ValueError("项目清单中的每一项都需包含 name。")
+        name = " ".join(row["name"].split())
+        identity = row.get("id", name)
+        if not name or len(name) > 150 or not isinstance(identity, (int, str)) or not str(identity).strip():
+            raise ValueError("项目名称或 ID 无效。")
+        key = "chatgpt:" + hashlib.sha256(str(identity).encode()).hexdigest()
+        if key in result:
+            raise ValueError("检测到重复项目，请检查项目 ID。")
+        stamp = row.get("updated_at", row.get("update_time"))
+        if isinstance(stamp, str):
+            try:
+                stamp = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+            except (ValueError, OSError, OverflowError):
+                raise ValueError("更新时间应为 ISO 日期、秒或毫秒时间戳。") from None
+        if stamp is not None:
+            if type(stamp) not in (int, float) or not 0 < stamp < 10**14:
+                raise ValueError("项目更新时间无效。")
+            stamp = int(stamp if stamp >= 10**11 else stamp * 1000)
+            if stamp > time.time()*1000 + 60000:
+                raise ValueError("项目更新时间晚于当前时间。")
+        result[key] = dict(name=name, roots=[], recent=stamp or 0, enabled=False, level=0)
+    return result
 
 
 def effective(project):
@@ -232,7 +294,7 @@ def route(cfg, cwd, *, thread=None, owners=None):
     if len(keys) != 1:
         return 0, ""
     project = projects[keys.pop()]
-    level = effective(project) if project["enabled"] and project.get("count", 1) else 0
+    level = effective(project) if project["enabled"] and (thread or project.get("count", 1)) else 0
     return level, project["name"]
 
 
@@ -391,6 +453,23 @@ def claim(turn):
         return db.execute("INSERT OR IGNORE INTO seen VALUES (?,?)", (digest, int(time.time()))).rowcount == 1
 
 
+def delivery_receipt(turn, *, record=False):
+    """The window and the optional Stop hook can win the same delivery race."""
+    if not turn or not (HOME/"deliveries.sqlite").is_file():
+        return False
+    digest = hashlib.sha256(turn.encode()).hexdigest()
+    try:
+        with closing(sqlite3.connect(HOME / "deliveries.sqlite", timeout=1)) as db, db:
+            if record:
+                db.execute("CREATE TABLE IF NOT EXISTS received (digest TEXT PRIMARY KEY, stamp INTEGER)")
+                db.execute("DELETE FROM received WHERE stamp < ?", (time.time()-300,))
+                db.execute("INSERT OR REPLACE INTO received VALUES (?,?)", (digest, int(time.time())))
+            return db.execute("SELECT 1 FROM received WHERE digest=? AND stamp>=?",
+                              (digest, time.time()-120)).fetchone() is not None
+    except sqlite3.Error:
+        return False
+
+
 def handle(event):
     thread = event.get("session_id") or event.get("thread_id")
     cwd = event.get("cwd") or ""
@@ -405,6 +484,7 @@ def handle(event):
         return
     try:
         version = publish(phone(), level, 2, project=name)
+        delivery_receipt(event.get("turn_id"), record=True)
         result = f"{name} · 手机已接收 · {LEVELS[level]}"
         if version == 2:
             result += "（旧版手机不显示项目名）"

@@ -17,7 +17,18 @@ public final class ReceiverService extends Service {
     static final String[] LABELS = {"", "", "静默", "普通", "高", "紧急"};
     static volatile String listening = "";
     static volatile String error = "";
-    static volatile String pairStatus = "";
+    static final PowerLink POWER = new PowerLink();
+    private static volatile String pairStatus = "";
+    private static volatile long pairUntil;
+
+    static void pairingNote(String text) {
+        pairUntil = SystemClock.elapsedRealtime()+6500;
+        pairStatus = text;
+    }
+
+    static String pairingNote() {
+        return SystemClock.elapsedRealtime() < pairUntil ? pairStatus : "";
+    }
     static volatile boolean enabled;
     static volatile boolean ringing;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -90,20 +101,32 @@ public final class ReceiverService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         String cmd = intent == null ? null : intent.getAction();
-        if (STOP.equals(cmd) || MUTE.equals(cmd)) {
+        if (STOP.equals(cmd)) {
+            prefs.edit().putBoolean("receive", false).apply();
+            POWER.reset();
             mute();
-            if (STOP.equals(cmd) || !enabled) stopSelf();
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (MUTE.equals(cmd)) {
+            mute();
+            if (!enabled) stopSelf();
+            return enabled ? START_STICKY : START_NOT_STICKY;
+        }
+        if (intent == null && !prefs.getBoolean("receive", false)) {
+            stopSelf();
             return START_NOT_STICKY;
         }
         startForeground(1, notice("listener", "SLD 正在接收", "仅接收已配对电脑的局域网提醒")
                 .setOngoing(true).addAction(0, "关闭接收", action(STOP)).build());
+        prefs.edit().putBoolean("receive", true).apply();
         if (worker == null) {
             enabled = true;
             error = pairStatus = "";
             worker = new Thread(this::listen, "sld-wifi");
             worker.start();
         }
-        return START_NOT_STICKY;
+        return START_STICKY;
     }
 
     private void startDiscovery(Link link) {
@@ -163,7 +186,10 @@ public final class ReceiverService extends Service {
                 if (!closed) error = "无法监听，请检查 Wi-Fi。正在自动重试";
             } finally {
                 if (discovery != null) discovery.close();
-                if (!closed) listening = "";
+                if (!closed) {
+                    listening = "";
+                    POWER.reset();
+                }
             }
             if (closed) return;
             try { Thread.sleep(1000); }
@@ -184,7 +210,8 @@ public final class ReceiverService extends Service {
                 main.post(task);
                 try { return task.get(3, TimeUnit.SECONDS); }
                 finally { task.cancel(false); }
-            });
+            }, body -> !closed && enabled && key.equals(prefs.getString("key", ""))
+                    ? POWER.poll(body, SystemClock.elapsedRealtime()) : PowerLink.CANCEL);
         } catch (Exception ignored) {
             // Invalid or incomplete clients do not produce notifications.
         }
@@ -198,7 +225,7 @@ public final class ReceiverService extends Service {
         pairStatus = "";
         String time = DateFormat.getTimeInstance().format(new Date());
         if (kind == 0) {
-            prefs.edit().putString("last", time + "   已验证电脑").apply();
+            pairingNote("配对成功，电脑已验证");
             return true;
         }
         String channel = channelId(level);
@@ -252,6 +279,7 @@ public final class ReceiverService extends Service {
 
     @Override public void onDestroy() {
         closed = true;
+        POWER.reset();
         enabled = false;
         if (worker != null) worker.interrupt();
         if (discovery != null) discovery.close();
